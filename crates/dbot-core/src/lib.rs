@@ -2,7 +2,9 @@
 
 pub mod event;
 pub mod id;
+pub mod mission;
 pub mod model;
+pub mod sched;
 
 pub use event::Event;
 pub use id::{MissionId, SessionId, TaskId};

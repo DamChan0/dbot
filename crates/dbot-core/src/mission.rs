@@ -1,0 +1,423 @@
+//! Phase state machine (spec §5). `apply` turns an input into events + effects; every
+//! state change goes through `apply_event`, so replaying the log rebuilds the same state.
+
+use serde::Serialize;
+use smallvec::SmallVec;
+
+use crate::sched::{normalize_slices, ready};
+use crate::{
+    BackendKind, Event, MissionId, Phase, ResultStatus, Role, SessionId, Slice, TaskId, TaskStatus,
+    WorkerResult,
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct Policy {
+    pub max_workers: u8,
+    pub max_rounds: u8,
+    pub plan_approval: bool,
+}
+
+#[derive(Debug)]
+pub enum Input {
+    Start,
+    Approve,
+    Reject,
+    TaskFinished(TaskId, WorkerResult),
+    Cancel,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Effect {
+    /// Start the task's worker; `resume` = reuse that session (QA rework keeps context).
+    Spawn {
+        task: TaskId,
+        role: Role,
+        slice: Option<u16>,
+        resume: Option<SessionId>,
+    },
+    /// Persist + broadcast. Already applied to the mission.
+    Emit(Event),
+    NeedApproval,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TaskInfo {
+    pub id: TaskId,
+    pub role: Role,
+    pub slice: Option<u16>,
+    pub round: u8,
+    pub status: TaskStatus,
+    pub session: Option<SessionId>,
+    pub backend: Option<BackendKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<WorkerResult>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Mission {
+    pub id: MissionId,
+    pub title: Box<str>,
+    pub cwd: Box<str>,
+    pub isolate: bool,
+    pub phase: Phase,
+    pub round: u8,
+    pub cancelled: bool,
+    pub slices: Vec<Slice>,
+    pub ui_change: bool,
+    pub tasks: Vec<TaskInfo>,
+    #[serde(skip)]
+    pub policy: Policy,
+    #[serde(skip)]
+    slice_done: Vec<bool>,
+    #[serde(skip)]
+    slice_started: Vec<bool>,
+    #[serde(skip)]
+    slice_session: Vec<Option<SessionId>>,
+    /// Slices QA failed this round; `rework_all` when QA failed without naming any.
+    #[serde(skip)]
+    rework: SmallVec<[u16; 4]>,
+    #[serde(skip)]
+    rework_all: bool,
+    #[serde(skip)]
+    scratch: SmallVec<[u16; 4]>,
+}
+
+impl Mission {
+    pub fn new(id: MissionId, policy: Policy) -> Self {
+        Mission {
+            id,
+            title: Box::default(),
+            cwd: Box::default(),
+            isolate: false,
+            phase: Phase::Plan,
+            round: 0,
+            cancelled: false,
+            slices: Vec::new(),
+            ui_change: false,
+            tasks: Vec::new(),
+            policy,
+            slice_done: Vec::new(),
+            slice_started: Vec::new(),
+            slice_session: Vec::new(),
+            rework: SmallVec::new(),
+            rework_all: false,
+            scratch: SmallVec::new(),
+        }
+    }
+
+    pub fn task(&self, t: TaskId) -> Option<&TaskInfo> {
+        self.tasks.get(t.index()).filter(|x| x.id == t)
+    }
+
+    fn task_mut(&mut self, t: TaskId) -> Option<&mut TaskInfo> {
+        self.tasks.get_mut(t.index()).filter(|x| x.id == t)
+    }
+
+    pub fn apply(&mut self, input: Input, out: &mut Vec<Effect>) {
+        match input {
+            Input::Start => {
+                if self.tasks.is_empty() && !self.cancelled {
+                    self.enter(Phase::Plan, 0, out);
+                    self.queue(Role::Planner, None, None, out);
+                }
+            }
+            Input::Approve => {
+                if self.phase == Phase::PlanReview {
+                    self.emit(Event::Approved { mission: self.id }, out);
+                    self.enter(Phase::Recon, self.round, out);
+                    self.queue(Role::Recon, None, None, out);
+                }
+            }
+            Input::Reject => {
+                if self.phase == Phase::PlanReview {
+                    self.enter(Phase::Plan, self.round, out);
+                    self.queue(Role::Planner, None, None, out);
+                }
+            }
+            Input::Cancel => {
+                if self.phase != Phase::Done && !self.cancelled {
+                    self.emit(Event::Cancelled { mission: self.id }, out);
+                }
+            }
+            Input::TaskFinished(task, result) => self.finish(task, result, out),
+        }
+    }
+
+    fn finish(&mut self, task: TaskId, result: WorkerResult, out: &mut Vec<Effect>) {
+        let Some(t) = self.task(task) else { return };
+        if t.status.is_finished() {
+            return;
+        }
+        let (role, round) = (t.role, t.round);
+        let status = result.status;
+        self.emit(Event::TaskFinished { task, result }, out);
+        if self.phase.is_terminal() || round != self.round || role.phase() != self.phase {
+            return;
+        }
+        let r = self.round;
+        if status == ResultStatus::Blocked || (status == ResultStatus::Failed && !role.is_qa()) {
+            self.enter(Phase::Blocked, r, out);
+            return;
+        }
+        match role {
+            Role::Planner if self.slices.is_empty() => {
+                // Cyclic deps: send back to Plan.
+                self.enter(Phase::Plan, r, out);
+                self.queue(Role::Planner, None, None, out);
+            }
+            Role::Planner if self.policy.plan_approval => {
+                self.enter(Phase::PlanReview, r, out);
+                out.push(Effect::NeedApproval);
+            }
+            Role::Planner => {
+                self.enter(Phase::Recon, r, out);
+                self.queue(Role::Recon, None, None, out);
+            }
+            Role::Recon => {
+                self.enter(Phase::Impl, r, out);
+                self.schedule_impl(out);
+            }
+            Role::Impl if self.slice_done.iter().all(|&d| d) => {
+                self.enter(Phase::Qa, r, out);
+                self.queue(Role::QaVerify, None, None, out);
+                self.queue(Role::QaReview, None, None, out);
+                if self.ui_change {
+                    self.queue(Role::QaUi, None, None, out);
+                }
+            }
+            Role::Impl => self.schedule_impl(out),
+            _ => {
+                let qa_pending = self
+                    .tasks
+                    .iter()
+                    .any(|t| t.round == r && t.role.is_qa() && !t.status.is_finished());
+                if qa_pending {
+                } else if !self.rework_all && self.rework.is_empty() {
+                    self.enter(Phase::Done, r, out);
+                } else if r >= self.policy.max_rounds {
+                    self.enter(Phase::Blocked, r, out);
+                } else {
+                    self.enter(Phase::Impl, r + 1, out);
+                    self.schedule_impl(out);
+                }
+            }
+        }
+    }
+
+    fn schedule_impl(&mut self, out: &mut Vec<Effect>) {
+        let mut buf = std::mem::take(&mut self.scratch);
+        ready(
+            &self.slices,
+            &self.slice_done,
+            &self.slice_started,
+            self.policy.max_workers,
+            &mut buf,
+        );
+        for &s in &buf {
+            let resume = self.slice_session[s as usize];
+            self.queue(Role::Impl, Some(s), resume, out);
+        }
+        self.scratch = buf;
+    }
+
+    fn enter(&mut self, phase: Phase, round: u8, out: &mut Vec<Effect>) {
+        let mission = self.id;
+        self.emit(
+            Event::PhaseEntered {
+                mission,
+                phase,
+                round,
+            },
+            out,
+        );
+    }
+
+    fn queue(
+        &mut self,
+        role: Role,
+        slice: Option<u16>,
+        resume: Option<SessionId>,
+        out: &mut Vec<Effect>,
+    ) {
+        let task = TaskId::new(self.id, self.tasks.len() as u16);
+        let mission = self.id;
+        self.emit(
+            Event::TaskQueued {
+                task,
+                mission,
+                role,
+                slice,
+            },
+            out,
+        );
+        out.push(Effect::Spawn {
+            task,
+            role,
+            slice,
+            resume,
+        });
+    }
+
+    fn emit(&mut self, ev: Event, out: &mut Vec<Effect>) {
+        self.apply_event(&ev);
+        out.push(Effect::Emit(ev));
+    }
+
+    /// Applies one logged event. Used live (via `emit`) and for replay.
+    pub fn apply_event(&mut self, ev: &Event) {
+        match ev {
+            Event::MissionCreated {
+                title,
+                cwd,
+                isolate,
+                ..
+            } => {
+                self.title = title.clone();
+                self.cwd = cwd.clone();
+                self.isolate = *isolate;
+            }
+            Event::PhaseEntered { phase, round, .. } => {
+                self.phase = *phase;
+                self.round = *round;
+                match phase {
+                    Phase::Impl => {
+                        for i in 0..self.slices.len() {
+                            if self.rework_all || self.rework.contains(&(i as u16)) {
+                                self.slice_done[i] = false;
+                                self.slice_started[i] = false;
+                            }
+                        }
+                        self.rework.clear();
+                        self.rework_all = false;
+                    }
+                    Phase::Qa => {
+                        self.rework.clear();
+                        self.rework_all = false;
+                    }
+                    _ => {}
+                }
+            }
+            Event::TaskQueued {
+                task, role, slice, ..
+            } => {
+                self.tasks.push(TaskInfo {
+                    id: *task,
+                    role: *role,
+                    slice: *slice,
+                    round: self.round,
+                    status: TaskStatus::Queued,
+                    session: None,
+                    backend: None,
+                    ask: None,
+                    result: None,
+                });
+                if let (Role::Impl, Some(s)) = (role, slice)
+                    && let Some(st) = self.slice_started.get_mut(*s as usize)
+                {
+                    *st = true;
+                }
+            }
+            Event::TaskStarted {
+                task,
+                session,
+                backend,
+            } => {
+                let Some(t) = self.task_mut(*task) else {
+                    return;
+                };
+                t.status = TaskStatus::Running;
+                t.session = Some(*session);
+                t.backend = Some(*backend);
+                if let (Role::Impl, Some(s)) = (t.role, t.slice)
+                    && let Some(x) = self.slice_session.get_mut(s as usize)
+                {
+                    *x = Some(*session);
+                }
+            }
+            Event::TaskFinished { task, result } => {
+                let n = self.slices.len();
+                let Some(t) = self.task_mut(*task) else {
+                    return;
+                };
+                t.status = match result.status {
+                    ResultStatus::Done => TaskStatus::Done,
+                    ResultStatus::Failed => TaskStatus::Failed,
+                    ResultStatus::Blocked => TaskStatus::Blocked,
+                };
+                t.result = Some(result.clone());
+                t.ask = None;
+                let (role, slice) = (t.role, t.slice);
+                let ok = result.status == ResultStatus::Done;
+                match role {
+                    Role::Planner if ok => {
+                        let mut s = result.slices.clone().unwrap_or_default();
+                        if s.is_empty() {
+                            s.push(Slice {
+                                name: "all".into(),
+                                ..Slice::default()
+                            });
+                        }
+                        if normalize_slices(&mut s).is_err() {
+                            s.clear();
+                        }
+                        let n = s.len();
+                        self.slices = s;
+                        self.ui_change = result.ui_change;
+                        self.slice_done = vec![false; n];
+                        self.slice_started = vec![false; n];
+                        self.slice_session = vec![None; n];
+                    }
+                    Role::Impl if ok => {
+                        if let Some(d) = slice.and_then(|s| self.slice_done.get_mut(s as usize)) {
+                            *d = true;
+                        }
+                    }
+                    r if r.is_qa() => {
+                        for &s in &result.failed_slices {
+                            if (s as usize) < n && !self.rework.contains(&s) {
+                                self.rework.push(s);
+                            }
+                        }
+                        if !ok && result.failed_slices.is_empty() {
+                            self.rework_all = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::TaskStalled { task } => {
+                if let Some(t) = self.task_mut(*task)
+                    && !t.status.is_finished()
+                {
+                    t.status = TaskStatus::Stalled;
+                }
+            }
+            Event::AskRaised { task, question } => {
+                if let Some(t) = self.task_mut(*task) {
+                    t.ask = Some(question.clone());
+                }
+            }
+            Event::Answered { task } => {
+                if let Some(t) = self.task_mut(*task) {
+                    t.ask = None;
+                }
+            }
+            Event::Approved { .. } => {}
+            Event::Cancelled { .. } => {
+                self.cancelled = true;
+                self.phase = Phase::Blocked;
+            }
+        }
+    }
+
+    /// After replay: tasks that were queued/running when the engine died are stalled.
+    pub fn finish_replay(&mut self) {
+        for t in &mut self.tasks {
+            if matches!(t.status, TaskStatus::Queued | TaskStatus::Running) {
+                t.status = TaskStatus::Stalled;
+            }
+        }
+    }
+}
