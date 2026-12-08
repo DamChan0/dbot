@@ -1,7 +1,9 @@
 //! Dbot engine daemon.
 
+pub mod actor;
 pub mod backend;
 pub mod config;
+pub mod ipc;
 pub mod paths;
 pub mod prompt;
 pub mod store;

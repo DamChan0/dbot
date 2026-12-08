@@ -1,0 +1,158 @@
+//! Line-delimited JSON over a Unix socket. Each connection task parses requests and
+//! forwards them to the actor; it never touches mission state itself.
+
+use std::rc::Rc;
+
+use dbot_core::{MissionId, SessionId, TaskId};
+use serde::Deserialize;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::sync::{mpsc, oneshot};
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum Req {
+    Create {
+        title: Box<str>,
+        #[serde(default)]
+        cwd: Option<Box<str>>,
+        #[serde(default)]
+        isolate: bool,
+    },
+    Snapshot,
+    /// Snapshot once, then one event line per change.
+    Subscribe,
+    Approve {
+        mission: MissionId,
+    },
+    Reject {
+        mission: MissionId,
+    },
+    Answer {
+        task: TaskId,
+        text: Box<str>,
+    },
+    Cancel {
+        mission: MissionId,
+    },
+    Tail {
+        session: SessionId,
+    },
+}
+
+pub enum Reply {
+    Line(String),
+    Stream(String, mpsc::Receiver<Rc<str>>),
+}
+
+pub struct Call {
+    pub req: Req,
+    pub reply: oneshot::Sender<Reply>,
+}
+
+pub fn error_line(msg: impl std::fmt::Display) -> String {
+    serde_json::json!({ "ok": false, "error": msg.to_string() }).to_string()
+}
+
+pub async fn serve(stream: UnixStream, actor: mpsc::Sender<Call>) {
+    let (r, mut w) = stream.into_split();
+    let mut r = BufReader::new(r);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match r.read_line(&mut line).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Req>(&line) {
+            Err(e) => Reply::Line(error_line(format_args!("bad request: {e}"))),
+            Ok(req) => {
+                let (tx, rx) = oneshot::channel();
+                if actor.send(Call { req, reply: tx }).await.is_err() {
+                    return;
+                }
+                match rx.await {
+                    Ok(r) => r,
+                    Err(_) => return,
+                }
+            }
+        };
+        match reply {
+            Reply::Line(s) => {
+                if w.write_all(s.as_bytes()).await.is_err() || w.write_all(b"\n").await.is_err() {
+                    return;
+                }
+            }
+            Reply::Stream(first, mut events) => {
+                let _ = w.write_all(first.as_bytes()).await;
+                let _ = w.write_all(b"\n").await;
+                while let Some(ev) = events.recv().await {
+                    if w.write_all(ev.as_bytes()).await.is_err()
+                        || w.write_all(b"\n").await.is_err()
+                    {
+                        return;
+                    }
+                }
+                return;
+            }
+        }
+    }
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+pub fn b64_encode(data: &[u8], out: &mut String) {
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+}
+
+pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let (mut acc, mut bits) = (0u32, 0);
+    for b in s.bytes().filter(|&b| b != b'=') {
+        let v = B64.iter().position(|&x| x == b)? as u32;
+        acc = acc << 6 | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b64_roundtrip() {
+        for (raw, enc) in [
+            (&b""[..], ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"\xff\x00\x10hi", "/wAQaGk="),
+        ] {
+            let mut s = String::new();
+            b64_encode(raw, &mut s);
+            assert_eq!(s, enc);
+            assert_eq!(b64_decode(&s).unwrap(), raw);
+        }
+        assert!(b64_decode("@@").is_none());
+    }
+}
