@@ -107,7 +107,7 @@ impl Harness {
     }
 
     /// Runs Plan (with `slices`) -> Approve -> Recon; returns the Impl spawns.
-    fn to_impl(&mut self, slices: Vec<Slice>) -> Vec<Spawn> {
+    fn run_to_impl(&mut self, slices: Vec<Slice>) -> Vec<Spawn> {
         let p = self.apply(Input::Start);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].1, Role::Planner);
@@ -159,7 +159,7 @@ fn two_slices() -> Vec<Slice> {
 #[test]
 fn happy_path_two_slices() {
     let mut h = Harness::new(policy(true));
-    let impls = h.to_impl(two_slices());
+    let impls = h.run_to_impl(two_slices());
     assert_eq!(roles(&impls), [Role::Impl, Role::Impl]);
     assert!(h.finish(impls[0].0, ok()).is_empty());
     let qa = h.finish(impls[1].0, ok());
@@ -192,7 +192,7 @@ fn ui_change_adds_qa_ui() {
 #[test]
 fn approval_off_skips_review() {
     let mut h = Harness::new(policy(false));
-    h.to_impl(two_slices());
+    h.run_to_impl(two_slices());
     assert_eq!(h.approvals, 0);
     assert!(!h.m.tasks.is_empty());
 }
@@ -210,7 +210,7 @@ fn reject_reruns_planner() {
 #[test]
 fn qa_fail_resumes_same_session() {
     let mut h = Harness::new(policy(true));
-    let impls = h.to_impl(two_slices());
+    let impls = h.run_to_impl(two_slices());
     h.finish(impls[0].0, ok());
     let qa = h.finish(impls[1].0, ok());
     let s1 = h.session_of(1);
@@ -235,7 +235,7 @@ fn qa_fail_resumes_same_session() {
 #[test]
 fn qa_failed_without_slices_reworks_all() {
     let mut h = Harness::new(policy(false));
-    let impls = h.to_impl(two_slices());
+    let impls = h.run_to_impl(two_slices());
     h.finish(impls[0].0, ok());
     let qa = h.finish(impls[1].0, ok());
     h.finish(qa[0].0, WorkerResult::failed("bad result"));
@@ -249,7 +249,7 @@ fn qa_failed_without_slices_reworks_all() {
 #[test]
 fn max_rounds_blocks() {
     let mut h = Harness::new(policy(false));
-    let impls = h.to_impl(vec![slice("a", &["a.rs"], &[])]);
+    let impls = h.run_to_impl(vec![slice("a", &["a.rs"], &[])]);
     let mut qa = h.finish(impls[0].0, ok());
     for failure in 1..=4u8 {
         h.finish(qa[1].0, ok());
@@ -267,7 +267,7 @@ fn max_rounds_blocks() {
 #[test]
 fn blocked_result_blocks() {
     let mut h = Harness::new(policy(false));
-    let impls = h.to_impl(two_slices());
+    let impls = h.run_to_impl(two_slices());
     h.finish(
         impls[0].0,
         WorkerResult {
@@ -288,7 +288,7 @@ fn respects_max_workers_and_deps() {
         slice("s3", &["3"], &[]),
         slice("s4", &["4"], &[0]),
     ];
-    let first = h.to_impl(slices);
+    let first = h.run_to_impl(slices);
     let started: Vec<_> = first.iter().map(|s| s.2.unwrap()).collect();
     assert!(started.len() <= 4);
     assert!(!started.contains(&4));
@@ -333,7 +333,7 @@ fn cycle_returns_to_plan() {
 #[test]
 fn duplicate_result_ignored() {
     let mut h = Harness::new(policy(false));
-    let impls = h.to_impl(two_slices());
+    let impls = h.run_to_impl(two_slices());
     h.finish(impls[0].0, ok());
     h.finish(impls[0].0, ok());
     assert_eq!(h.m.phase, Phase::Impl);
@@ -343,7 +343,7 @@ fn duplicate_result_ignored() {
 #[test]
 fn cancel_blocks_and_ignores_later_results() {
     let mut h = Harness::new(policy(false));
-    let impls = h.to_impl(two_slices());
+    let impls = h.run_to_impl(two_slices());
     h.apply(Input::Cancel);
     assert!(h.m.cancelled);
     assert_eq!(h.m.phase, Phase::Blocked);

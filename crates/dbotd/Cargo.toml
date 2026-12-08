@@ -1,0 +1,19 @@
+[package]
+name = "dbotd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Dbot engine daemon"
+
+[dependencies]
+dbot-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+tokio.workspace = true
+notify.workspace = true
+portable-pty.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,142 @@
+use std::io::Write;
+
+use dbot_core::mission::{Effect, Input, Mission, Policy};
+use dbot_core::{
+    BackendKind, Event, MissionId, Phase, ResultStatus, SessionId, Slice, TaskStatus, WorkerResult,
+};
+use dbotd::paths::Paths;
+use dbotd::store::Store;
+
+const POLICY: Policy = Policy {
+    max_workers: 4,
+    max_rounds: 3,
+    plan_approval: false,
+};
+
+fn ok() -> WorkerResult {
+    WorkerResult {
+        status: ResultStatus::Done,
+        ..WorkerResult::failed("ok")
+    }
+}
+
+/// Drives a real mission into Impl round 1 (one QA failure), logging every event.
+/// Returns the live mission; the last Impl task is left running.
+fn drive(store: &mut Store, m: MissionId) -> Mission {
+    let mut mission = Mission::new(m, POLICY);
+    let mut out = Vec::new();
+    let log = |mission: &mut Mission, out: &mut Vec<Effect>, store: &mut Store| {
+        let mut spawned = Vec::new();
+        for e in out.drain(..) {
+            match e {
+                Effect::Emit(ev) => store.append(m, &ev).unwrap(),
+                Effect::Spawn { task, .. } => spawned.push(task),
+                Effect::NeedApproval => {}
+            }
+        }
+        for (i, task) in spawned.iter().enumerate() {
+            let ev = Event::TaskStarted {
+                task: *task,
+                session: SessionId(i as u32),
+                backend: BackendKind::Pty,
+            };
+            mission.apply_event(&ev);
+            store.append(m, &ev).unwrap();
+        }
+        spawned
+    };
+    let created = Event::MissionCreated {
+        id: m,
+        title: "t".into(),
+        cwd: "/tmp".into(),
+        isolate: false,
+    };
+    mission.apply_event(&created);
+    store.append(m, &created).unwrap();
+    mission.apply(Input::Start, &mut out);
+    let p = log(&mut mission, &mut out, store);
+    let plan = WorkerResult {
+        slices: Some(vec![Slice {
+            name: "a".into(),
+            ..Slice::default()
+        }]),
+        ..ok()
+    };
+    mission.apply(Input::TaskFinished(p[0], plan), &mut out);
+    let r = log(&mut mission, &mut out, store);
+    mission.apply(Input::TaskFinished(r[0], ok()), &mut out);
+    let i = log(&mut mission, &mut out, store);
+    mission.apply(Input::TaskFinished(i[0], ok()), &mut out);
+    let qa = log(&mut mission, &mut out, store);
+    mission.apply(Input::TaskFinished(qa[0], ok()), &mut out);
+    log(&mut mission, &mut out, store);
+    mission.apply(
+        Input::TaskFinished(qa[1], WorkerResult::failed("bad")),
+        &mut out,
+    );
+    log(&mut mission, &mut out, store);
+    assert_eq!((mission.phase, mission.round), (Phase::Impl, 1));
+    mission
+}
+
+fn restore(paths: &Paths) -> Vec<Mission> {
+    Store::replay(paths)
+        .unwrap()
+        .into_iter()
+        .map(|(id, events)| {
+            let mut m = Mission::new(id, POLICY);
+            for ev in &events {
+                m.apply_event(ev);
+            }
+            m.finish_replay();
+            m
+        })
+        .collect()
+}
+
+#[test]
+fn replay_restores_phase_and_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let mut store = Store::new(&paths);
+    let live = drive(&mut store, MissionId(3));
+    drop(store);
+    let back = restore(&paths);
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].id, MissionId(3));
+    assert_eq!((back[0].phase, back[0].round), (live.phase, live.round));
+    assert_eq!(back[0].tasks.len(), live.tasks.len());
+    assert_eq!(&*back[0].title, "t");
+}
+
+#[test]
+fn running_task_becomes_stalled_on_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let mut store = Store::new(&paths);
+    let live = drive(&mut store, MissionId(0));
+    let last = live.tasks.last().unwrap();
+    assert_eq!(last.status, TaskStatus::Running);
+    let back = restore(&paths);
+    let t = back[0].task(last.id).unwrap();
+    assert_eq!(t.status, TaskStatus::Stalled);
+    assert_eq!(back[0].tasks[0].status, TaskStatus::Done);
+}
+
+#[test]
+fn truncated_last_line_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let mut store = Store::new(&paths);
+    let live = drive(&mut store, MissionId(1));
+    drop(store);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(paths.mission_dir(MissionId(1)).join("events.jsonl"))
+        .unwrap();
+    f.write_all(br#"{"t":"PhaseEntered","mission":1,"pha"#)
+        .unwrap();
+    drop(f);
+    let back = restore(&paths);
+    assert_eq!((back[0].phase, back[0].round), (live.phase, live.round));
+}

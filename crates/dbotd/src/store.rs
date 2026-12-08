@@ -1,0 +1,85 @@
+//! Per-mission append-only `events.jsonl`.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
+
+use dbot_core::{Event, MissionId};
+
+use crate::paths::Paths;
+
+pub struct Store {
+    paths: Paths,
+    /// Open logs of active missions; closed when a mission ends, reopened on demand.
+    open: Vec<(MissionId, File)>,
+    buf: Vec<u8>,
+}
+
+impl Store {
+    pub fn new(paths: &Paths) -> Self {
+        Store {
+            paths: paths.clone(),
+            open: Vec::new(),
+            buf: Vec::with_capacity(512),
+        }
+    }
+
+    /// One `write` per event: a crash leaves at most a truncated last line.
+    pub fn append(&mut self, m: MissionId, ev: &Event) -> io::Result<()> {
+        self.buf.clear();
+        serde_json::to_writer(&mut self.buf, ev)?;
+        self.buf.push(b'\n');
+        let i = match self.open.iter().position(|(id, _)| *id == m) {
+            Some(i) => i,
+            None => {
+                let dir = self.paths.mission_dir(m);
+                fs::create_dir_all(&dir)?;
+                let f = OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("events.jsonl"))?;
+                self.open.push((m, f));
+                self.open.len() - 1
+            }
+        };
+        self.open[i].1.write_all(&self.buf)
+    }
+
+    pub fn close(&mut self, m: MissionId) {
+        self.open.retain(|(id, _)| *id != m);
+    }
+
+    /// All missions' events, sorted by id. Unparseable lines (a torn last write) are skipped.
+    pub fn replay(paths: &Paths) -> io::Result<Vec<(MissionId, Vec<Event>)>> {
+        let dir = match fs::read_dir(paths.missions()) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut out = Vec::new();
+        let mut line = String::new();
+        for entry in dir {
+            let entry = entry?;
+            let Some(id) = entry.file_name().to_str().and_then(|s| s.parse().ok()) else {
+                continue;
+            };
+            let Ok(f) = File::open(entry.path().join("events.jsonl")) else {
+                continue;
+            };
+            let mut r = BufReader::new(f);
+            let mut events = Vec::new();
+            loop {
+                line.clear();
+                if r.read_line(&mut line)? == 0 {
+                    break;
+                }
+                match serde_json::from_str(line.trim_end()) {
+                    Ok(ev) => events.push(ev),
+                    Err(e) => eprintln!("dbotd: mission {id}: skipping bad event line: {e}"),
+                }
+            }
+            out.push((MissionId(id), events));
+        }
+        out.sort_by_key(|(id, _)| *id);
+        Ok(out)
+    }
+}
