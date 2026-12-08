@@ -1,5 +1,6 @@
 //! Dbot engine daemon.
 
+pub mod backend;
 pub mod config;
 pub mod paths;
 pub mod prompt;
