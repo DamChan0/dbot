@@ -1,0 +1,39 @@
+---
+name: dbot
+description: Hand a multi-step coding task to Dbot, which runs it as a mission (plan → approval → recon → parallel implementation → QA with rework) with agent workers. Use when the user asks to "run this with dbot", "start a dbot mission", or to check, approve or answer a running mission.
+---
+
+# Dbot
+
+`dbot` is a CLI for the `dbotd` engine. Any `dbot` command starts the daemon if it is not running.
+
+## Phases
+
+`plan → plan_review → recon → impl → qa → done`, or `blocked`.
+
+- **plan**: one planner splits the goal into slices. Each slice owns a set of files and may depend on other slices.
+- **plan_review**: the mission waits for `dbot approve <m>`, or `dbot reject <m>` to re-plan. Show the user the plan summary first and let them decide; do not approve on your own unless they told you to.
+- **recon**: one read-only worker reports the current code and the test commands.
+- **impl**: one worker per slice. A slice starts after its dependencies, with up to `max_workers` at once.
+- **qa**: `qa_verify` (build/test/acceptance), `qa_review` (a reviewer from a different model family) and `qa_ui` (only for UI changes). Slices that fail go back to their implementer for the next round. A mission that still fails after `max_rounds` rounds becomes `blocked`.
+- Workers report only through `result.json` and `ask.json`. Terminal output is never parsed.
+
+## Commands
+
+```sh
+dbot mission create "<goal with acceptance criteria>" --cwd <repo>   # prints "mission N"
+dbot status                    # every mission and its tasks; --json for the full snapshot
+dbot approve N | dbot reject N
+dbot answer <task> "<text>"    # reply when status shows "asks: ..."
+dbot tail <session>            # recent terminal output of a PTY worker
+dbot cancel N
+```
+
+## Using it
+
+1. Write the title as a full goal with acceptance criteria. Pass `--cwd` as the repo root.
+2. Run `dbot status` until the phase is `plan_review`, show the plan summary to the user, then approve or reject as they decide.
+3. Look for `asks:` lines and answer them. A `stalled` task has run longer than `task_timeout_min`; check it with `dbot tail`.
+4. When the mission is `done`, review the diff yourself. Workers never push or deploy, and neither should you without the user's approval.
+
+Workers run with tool approval turned off, so use repos that can be reset.

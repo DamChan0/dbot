@@ -52,7 +52,10 @@ target/release/dbot cancel 0
 `dbot status --json` prints the full snapshot. A daemon started by the CLI logs to
 `$XDG_STATE_HOME/dbot/dbotd.log`.
 
-Workers are told never to push, deploy, ssh, scp or rsync; review their changes yourself.
+**Risk:** real workers run with tool approval turned off (`omp --auto-approve`,
+`claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`), so
+they edit files and run commands in `--cwd` without asking. The prompt forbids push, deploy,
+ssh, scp and rsync, but nothing enforces it: use a repo you can reset, and review the diff.
 
 ## Configuration
 
@@ -70,10 +73,11 @@ ring_bytes = 65536        # output kept per PTY session for `dbot tail`
 
 # Override or add an agent; the prompt is appended as the last argument.
 [agents.omp]
-cmd = ["omp", "--auto-approve"]
+cmd = ["omp", "--auto-approve", "--model", "sonnet"]
 ```
 
-Built-in agents: `omp`, `claude`, `codex`, `fake`.
+Built-in agents: `omp` (`omp --auto-approve`), `claude` (`claude --dangerously-skip-permissions`),
+`codex` (`codex --dangerously-bypass-approvals-and-sandbox`), `fake`.
 
 ## Files
 

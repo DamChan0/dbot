@@ -61,11 +61,15 @@ fn default_agents() -> Vec<Agent> {
         cmd: cmd.iter().map(|&s| s.into()).collect(),
     };
     // Interactive CLIs with the prompt as the initial message: the session stays open,
-    // so QA rework and answers can be typed into it.
+    // so QA rework and answers can be typed into it. Nobody sits at a worker's terminal,
+    // so tool approval prompts are turned off (workers run tools unattended).
     vec![
-        a("omp", &["omp"]),
-        a("claude", &["claude"]),
-        a("codex", &["codex"]),
+        a("omp", &["omp", "--auto-approve"]),
+        a("claude", &["claude", "--dangerously-skip-permissions"]),
+        a(
+            "codex",
+            &["codex", "--dangerously-bypass-approvals-and-sandbox"],
+        ),
         a("fake", &["sh", FAKE_WORKER]),
     ]
 }
