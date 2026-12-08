@@ -7,8 +7,8 @@ use dbotd::config::{Agent, BackendChoice, Config};
 use dbotd::paths::Paths;
 use serde_json::Value;
 
-/// Agent that immediately writes a one-slice planner result via tmp + rename.
-const PLANNER: &str = r#"printf '%s' '{"status":"done","summary":"plan","slices":[{"name":"a"}]}' > "$DBOT_TASK_DIR/result.json.tmp" && mv "$DBOT_TASK_DIR/result.json.tmp" "$DBOT_TASK_DIR/result.json""#;
+/// Agent that prints a line, then writes a one-slice planner result via tmp + rename.
+const PLANNER: &str = r#"echo planning; sleep 0.3; printf '%s' '{"status":"done","summary":"plan","slices":[{"name":"a"}]}' > "$DBOT_TASK_DIR/result.json.tmp" && mv "$DBOT_TASK_DIR/result.json.tmp" "$DBOT_TASK_DIR/result.json""#;
 
 fn config() -> Config {
     Config {
@@ -91,16 +91,24 @@ fn subscribe_gets_phase_events() {
         c.call(r#"{"op":"create","title":"t","cwd":"/tmp"}"#)["ok"],
         true
     );
-    let mut seen = Vec::new();
+    let (mut seen, mut activity) = (Vec::new(), Vec::new());
     loop {
         let ev = sub.line();
+        if let Some(s) = ev["activity"].as_u64() {
+            activity.push(s);
+            continue;
+        }
         let t = ev["event"]["t"].as_str().unwrap().to_string();
         let phase = ev["event"]["phase"].as_str().map(str::to_string);
         seen.push(t.clone());
         if phase.as_deref() == Some("plan_review") {
+            // The normalized plan rides along with phase changes.
+            assert_eq!(ev["slices"][0]["name"], "a", "{ev}");
+            assert_eq!(ev["ui_change"], false);
             break;
         }
     }
+    assert_eq!(activity, [0], "planner session output is announced once");
     assert_eq!(
         seen,
         [

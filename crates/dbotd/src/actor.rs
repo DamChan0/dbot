@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use dbot_core::mission::{Effect, Input, Mission, Policy, TaskInfo};
 use dbot_core::{
-    BackendKind, Event, MissionId, Phase, ResultStatus, Role, SessionId, TaskId, TaskStatus,
+    BackendKind, Event, MissionId, Phase, ResultStatus, Role, SessionId, Slice, TaskId, TaskStatus,
     WorkerResult,
 };
 use serde::Serialize;
@@ -101,7 +101,15 @@ struct Snapshot<'a> {
 struct Envelope<'a> {
     mission: MissionId,
     event: &'a Event,
+    /// Normalized plan, sent with `PhaseEntered` so clients never re-derive it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slices: Option<&'a [Slice]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ui_change: Option<bool>,
 }
+
+/// Subscribers get at most one `{"activity":<session>}` line per session per period.
+const ACTIVITY_EVERY: Duration = Duration::from_secs(1);
 
 struct Actor {
     cfg: Config,
@@ -118,6 +126,8 @@ struct Actor {
     /// Started tasks still waiting for a result, for the timeout check.
     running: Vec<(TaskId, Instant)>,
     subs: Vec<mpsc::Sender<Rc<str>>>,
+    /// Last activity broadcast per `SessionId`.
+    activity: Vec<Option<Instant>>,
     inputs: VecDeque<(MissionId, Input)>,
     effects: Vec<Effect>,
 }
@@ -150,6 +160,7 @@ impl Actor {
             next_session,
             running: Vec::new(),
             subs: Vec::new(),
+            activity: Vec::new(),
             inputs: VecDeque::new(),
             effects: Vec::new(),
         })
@@ -189,14 +200,39 @@ impl Actor {
         if self.subs.is_empty() {
             return;
         }
-        let line: Rc<str> = serde_json::to_string(&Envelope {
+        let plan = match ev {
+            Event::PhaseEntered { .. } => self.idx(m).map(|i| &self.missions[i]),
+            _ => None,
+        };
+        let line = serde_json::to_string(&Envelope {
             mission: m,
             event: ev,
+            slices: plan.map(|x| &x.slices[..]),
+            ui_change: plan.map(|x| x.ui_change),
         })
-        .unwrap_or_default()
-        .into();
+        .unwrap_or_default();
+        self.broadcast(line.into());
+    }
+
+    fn broadcast(&mut self, line: Rc<str>) {
         // A subscriber that cannot keep up is dropped rather than buffered without bound.
         self.subs.retain(|s| s.try_send(line.clone()).is_ok());
+    }
+
+    /// Tells subscribers a session is printing (GUI typing indicator), throttled.
+    fn note_activity(&mut self, s: SessionId) {
+        if self.subs.is_empty() {
+            return;
+        }
+        let i = s.0 as usize;
+        if self.activity.len() <= i {
+            self.activity.resize(i + 1, None);
+        }
+        if self.activity[i].is_some_and(|t| t.elapsed() < ACTIVITY_EVERY) {
+            return;
+        }
+        self.activity[i] = Some(Instant::now());
+        self.broadcast(format!("{{\"activity\":{}}}", s.0).into());
     }
 
     /// Applies an engine-originated event, then records it.
@@ -386,7 +422,10 @@ impl Actor {
 
     async fn backend_msg(&mut self, msg: BackendMsg) {
         match msg {
-            BackendMsg::Output(s, bytes) => self.backend.output(s, &bytes),
+            BackendMsg::Output(s, bytes) => {
+                self.backend.output(s, &bytes);
+                self.note_activity(s);
+            }
             BackendMsg::Exited(s, code) => {
                 self.backend.exited(s);
                 let Some(t) = self.session_task.get(s.0 as usize).copied().flatten() else {
