@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+
+[workspace.dependencies]
+dbot-core = { path = "crates/dbot-core" }
+dbotd = { path = "crates/dbotd" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smallvec = { version = "1.15", features = ["serde", "union", "const_generics"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "process", "macros", "time"] }
+notify = "9"
+portable-pty = "0.9"
+toml = "1"
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"

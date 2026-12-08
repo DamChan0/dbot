@@ -1,0 +1,13 @@
+[package]
+name = "dbot-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Dbot mission model, phase state machine and events (no IO)"
+
+[dependencies]
+serde.workspace = true
+smallvec.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
