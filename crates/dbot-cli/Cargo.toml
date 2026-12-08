@@ -1,0 +1,18 @@
+[package]
+name = "dbot-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "dbot command line"
+
+[[bin]]
+name = "dbot"
+path = "src/main.rs"
+
+[dependencies]
+dbotd.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
