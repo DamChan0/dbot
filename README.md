@@ -79,6 +79,23 @@ cmd = ["omp", "--auto-approve", "--model", "sonnet"]
 Built-in agents: `omp` (`omp --auto-approve`), `claude` (`claude --dangerously-skip-permissions`),
 `codex` (`codex --dangerously-bypass-approvals-and-sandbox`), `fake`.
 
+## Desktop app
+
+`apps/dbot-gui` is a Tauri 2 + Svelte viewer: mission list, phase stepper, live task graph,
+session output/prompt/result. Its only actions are approve, reject, answer and cancel. It attaches
+to the running daemon's socket (`subscribe`) and updates from pushed events; start the daemon first
+(`dbot daemon`, or any `dbot` command). It is not part of the cargo workspace.
+
+```sh
+cd apps/dbot-gui
+npm install
+npx tauri build --no-bundle      # → src-tauri/target/release/dbot-gui
+./src-tauri/target/release/dbot-gui
+npx tauri dev                    # hot-reload development
+```
+
+Needs the WebKitGTK 4.1 development packages (`libwebkit2gtk-4.1-dev`).
+
 ## Files
 
 - `$XDG_STATE_HOME/dbot/missions/<m>/events.jsonl`: event log; the daemon replays it on start.

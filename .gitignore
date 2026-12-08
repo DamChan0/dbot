@@ -1,1 +1,5 @@
 /target
+/apps/dbot-gui/node_modules
+/apps/dbot-gui/dist
+/apps/dbot-gui/src-tauri/target
+/apps/dbot-gui/src-tauri/gen

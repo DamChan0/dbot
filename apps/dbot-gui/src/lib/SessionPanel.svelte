@@ -1,0 +1,323 @@
+<script>
+  import { invoke } from '@tauri-apps/api/core';
+  import { fly } from 'svelte/transition';
+  import { store, ROLE_LABEL, decodeB64, plainTail, isFinished } from './state.svelte.js';
+
+  let { taskId } = $props();
+  const task = $derived(store.task(taskId));
+  const mission = $derived(store.mission(taskId >>> 16));
+  let tab = $state('output');
+  let output = $state(null); // null = loading
+  let prompt = $state(null);
+  let answer = $state('');
+  let outEl = $state();
+
+  // Output: fetched on open, then again whenever the daemon reports new output for
+  // this session (throttled server-side) or the task finishes. No timers.
+  const session = $derived(task?.session);
+  const typing = $derived(session != null && store.typing[session]);
+  const finished = $derived(task && isFinished(task.status));
+  $effect(() => {
+    void typing;
+    void finished;
+    if (tab !== 'output' || session == null) return;
+    let stale = false;
+    store.act({ op: 'tail', session }).then((r) => {
+      if (stale || !r) return;
+      output = plainTail(decodeB64(r.bytes));
+      queueMicrotask(() => outEl && (outEl.scrollTop = outEl.scrollHeight));
+    });
+    return () => (stale = true);
+  });
+  $effect(() => {
+    if (tab !== 'prompt' || !task) return;
+    prompt = null;
+    invoke('prompt', { mission: taskId >>> 16, task: taskId })
+      .then((p) => (prompt = p))
+      .catch((e) => (prompt = String(e)));
+  });
+
+  function highlight(json) {
+    const esc = json.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    return esc.replace(
+      /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|(-?\d+(?:\.\d+)?)/g,
+      (m, str, colon, lit, num) =>
+        str
+          ? `<span class="${colon ? 'k' : 's'}">${str}</span>${colon ?? ''}`
+          : lit
+            ? `<span class="l">${lit}</span>`
+            : `<span class="n">${num}</span>`,
+    );
+  }
+
+  async function send() {
+    const text = answer.trim();
+    if (!text) return;
+    if (await store.act({ op: 'answer', task: taskId, text }, 'Answer sent')) answer = '';
+  }
+</script>
+
+{#if task}
+  <aside class="panel" transition:fly={{ x: 40, duration: 260 }}>
+    <header>
+      <div>
+        <div class="label">{mission?.title}</div>
+        <h2>
+          {ROLE_LABEL[task.role]}
+          {#if task.slice != null}<span class="slice">{mission?.slices[task.slice]?.name ?? `slice ${task.slice}`}</span>{/if}
+        </h2>
+        <div class="meta">
+          <span class="pill {task.status}">{task.status}</span>
+          <span>task {task.id}</span>
+          {#if task.session != null}<span>session {task.session}</span>{/if}
+          {#if task.backend}<span>{task.backend}</span>{/if}
+          <span>round {task.round}</span>
+        </div>
+      </div>
+      <button class="close" onclick={() => (store.session = null)} aria-label="Close">
+        <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
+      </button>
+    </header>
+
+    {#if task.ask}
+      <div class="ask">
+        <div class="label">Worker asks</div>
+        <p>{task.ask}</p>
+        <textarea bind:value={answer} rows="3" placeholder="Your answer is typed into the worker's session"></textarea>
+        <button class="btn primary" onclick={send} disabled={!answer.trim()}>Send answer</button>
+      </div>
+    {/if}
+
+    <div class="tabs" role="tablist">
+      {#each [['output', 'Output'], ['prompt', 'Prompt'], ['result', 'Result']] as [id, label] (id)}
+        <button role="tab" aria-selected={tab === id} class:on={tab === id} onclick={() => (tab = id)}>{label}</button>
+      {/each}
+    </div>
+
+    <div class="body">
+      {#if tab === 'output'}
+        {#if task.backend === 'orca'}
+          <p class="note">This worker runs in an Orca terminal tab; its output is there.</p>
+        {:else if task.session == null}
+          <p class="note">Not started yet.</p>
+        {:else if output == null}
+          <div class="skeleton" aria-label="Loading output">
+            {#each [92, 74, 86, 58, 80, 66, 90, 40] as w, i (i)}<span style="width:{w}%"></span>{/each}
+          </div>
+        {:else if output === ''}
+          <p class="note">No output kept for this session (it has ended).</p>
+        {:else}
+          <pre class="term" bind:this={outEl}>{output}</pre>
+        {/if}
+      {:else if tab === 'prompt'}
+        {#if prompt == null}
+          <div class="skeleton">{#each [88, 70, 94, 60] as w, i (i)}<span style="width:{w}%"></span>{/each}</div>
+        {:else}
+          <pre class="term prose">{prompt}</pre>
+        {/if}
+      {:else if task.result}
+        <pre class="term json">{@html highlight(JSON.stringify(task.result, null, 2))}</pre>
+      {:else}
+        <p class="note">No result.json yet.</p>
+      {/if}
+    </div>
+  </aside>
+{/if}
+
+<style>
+  .panel {
+    width: 440px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--border);
+    background: var(--surface);
+    min-height: 0;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--s3);
+    padding: var(--s5) var(--s5) var(--s4);
+  }
+  h2 {
+    font-size: 18px;
+    font-weight: 650;
+    margin: 2px 0 var(--s2);
+    display: flex;
+    align-items: baseline;
+    gap: var(--s2);
+  }
+  .slice {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s3);
+    font-size: 12px;
+    color: var(--faint);
+    align-items: center;
+  }
+  .pill {
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: var(--surface-3);
+    color: var(--muted);
+    text-transform: capitalize;
+  }
+  .pill.running {
+    color: var(--accent);
+    background: rgba(124, 156, 255, 0.14);
+  }
+  .pill.done {
+    color: var(--success);
+    background: rgba(62, 207, 142, 0.14);
+  }
+  .pill.failed,
+  .pill.blocked {
+    color: var(--danger);
+    background: rgba(240, 106, 106, 0.14);
+  }
+  .pill.stalled {
+    color: var(--warning);
+    background: rgba(245, 183, 79, 0.14);
+  }
+  .close {
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    display: grid;
+    place-items: center;
+    flex: none;
+  }
+  .close svg {
+    width: 12px;
+    height: 12px;
+  }
+  .close path {
+    stroke: var(--muted);
+    stroke-width: 1.8;
+    stroke-linecap: round;
+  }
+  .ask {
+    margin: 0 var(--s5) var(--s4);
+    padding: var(--s4);
+    border-radius: var(--radius);
+    border: 1px solid rgba(245, 183, 79, 0.35);
+    background: rgba(245, 183, 79, 0.06);
+    display: grid;
+    gap: var(--s2);
+  }
+  textarea {
+    font: inherit;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    padding: var(--s2) var(--s3);
+    resize: vertical;
+  }
+  .tabs {
+    display: flex;
+    gap: var(--s1);
+    padding: 0 var(--s5);
+    border-bottom: 1px solid var(--border);
+  }
+  .tabs button {
+    position: relative;
+    padding: var(--s2) var(--s3);
+    border: none;
+    background: none;
+    color: var(--muted);
+    font-weight: 550;
+  }
+  .tabs button::after {
+    content: '';
+    position: absolute;
+    left: var(--s3);
+    right: var(--s3);
+    bottom: -1px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--accent);
+    transform: scaleX(0);
+    transition: transform 240ms var(--ease);
+  }
+  .tabs button.on {
+    color: var(--text);
+  }
+  .tabs button.on::after {
+    transform: scaleX(1);
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding: var(--s4) var(--s5) var(--s5);
+  }
+  .term {
+    flex: 1;
+    margin: 0;
+    overflow: auto;
+    padding: var(--s3) var(--s4);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+    color: #c9cfdb;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .term.prose {
+    font-size: 12px;
+  }
+  .json :global(.k) {
+    color: var(--accent);
+  }
+  .json :global(.s) {
+    color: #a5d6a7;
+  }
+  .json :global(.l) {
+    color: var(--warning);
+  }
+  .json :global(.n) {
+    color: var(--info);
+  }
+  .note {
+    color: var(--muted);
+  }
+  /* Skeleton lines with a moving shimmer (translateX only). */
+  .skeleton {
+    display: grid;
+    gap: 10px;
+    padding: var(--s3) 0;
+  }
+  .skeleton span {
+    position: relative;
+    height: 11px;
+    border-radius: 6px;
+    background: var(--surface-3);
+    overflow: hidden;
+  }
+  .skeleton span::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.07), transparent);
+    transform: translateX(-100%);
+    animation: shimmer 1.3s ease-in-out infinite;
+  }
+  @keyframes shimmer {
+    to {
+      transform: translateX(100%);
+    }
+  }
+</style>

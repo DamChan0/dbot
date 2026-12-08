@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Tauri app: needs the built frontend (npm), so it builds on its own.
+exclude = ["apps"]
 
 [workspace.package]
 version = "0.1.0"
