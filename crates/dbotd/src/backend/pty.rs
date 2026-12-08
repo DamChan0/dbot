@@ -126,8 +126,12 @@ impl PtyBackend {
         let Some(mut sess) = self.sessions.get_mut(s.0 as usize).and_then(Option::take) else {
             return Ok(());
         };
-        if sess.alive {
-            sess.killer.kill()?;
+        // The child may have exited before its Exited message was handled (ESRCH = 3).
+        if sess.alive
+            && let Err(e) = sess.killer.kill()
+            && e.raw_os_error() != Some(3)
+        {
+            return Err(e);
         }
         Ok(())
     }

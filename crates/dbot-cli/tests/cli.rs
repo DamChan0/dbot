@@ -29,11 +29,11 @@ fn status_json_lists_created_mission() {
     let root = dir.path();
     fs::create_dir_all(root.join("config/dbot")).unwrap();
     fs::create_dir_all(root.join("run")).unwrap();
-    // A worker that never reports keeps the mission in Plan.
+    // A worker that never reports keeps the mission in Plan (the prompt arg lands in $0).
     fs::write(
         root.join("config/dbot/config.toml"),
         "backend = \"pty\"\nimpl_agent = \"idle\"\nreview_agent = \"idle\"\n\
-         [agents.idle]\ncmd = [\"sleep\", \"30\"]\n",
+         [agents.idle]\ncmd = [\"sh\", \"-c\", \"sleep 30\"]\n",
     )
     .unwrap();
     let _d = Daemon(

@@ -1,0 +1,82 @@
+# dbot
+
+A small Rust daemon that runs a coding *mission* with a team of agent CLIs (omp, claude, codex):
+
+```
+Plan → PlanReview (you approve) → Recon → Impl (parallel slices) → QA → Done
+                                           ↑______ QA failed (max_rounds) ___|
+```
+
+Workers run in Orca terminal tabs when Orca is running (you watch them live), otherwise in
+PTYs owned by the daemon. Workers report only through `result.json` / `ask.json` in their task
+directory; the engine never parses their terminal output.
+
+## Build
+
+```sh
+cargo build --release
+# binaries: target/release/dbot (CLI + daemon) and target/release/dbotd (daemon only)
+```
+
+## Run a mission with the fake worker
+
+The fake worker (`scripts/fake-worker.sh`) plans two slices, writes `a.txt`/`b.txt`, and fails QA
+once so you see a rework round. No agent CLI or API key needed.
+
+```sh
+target/release/dbot daemon --fake          # terminal 1 (foreground, logs to stderr)
+
+mkdir -p /tmp/dbot-demo
+target/release/dbot mission create "write a.txt and b.txt" --cwd /tmp/dbot-demo
+target/release/dbot status                 # wait for [plan_review ...]
+target/release/dbot approve 0
+target/release/dbot status                 # recon → impl → qa → impl (round 1) → qa → done
+```
+
+`DBOT_FAKE_DELAY` (seconds per task, default 1) and `DBOT_FAKE_QA_FAILS` (QA rounds that fail,
+default 1) set in the daemon's environment change the script's behaviour. Instead of `--fake`
+you can put `impl_agent = "fake"` and `review_agent = "fake"` in the config.
+
+## Run with real workers
+
+```sh
+target/release/dbot daemon                 # or let any dbot command start it in the background
+target/release/dbot mission create "add a --verbose flag to the CLI" --cwd ~/project/foo
+target/release/dbot status
+target/release/dbot approve 0              # after reading the plan summary
+target/release/dbot answer <task> "use clap"   # when a worker asks a question
+target/release/dbot tail <session>         # recent output of a PTY worker
+target/release/dbot cancel 0
+```
+
+`dbot status --json` prints the full snapshot. A daemon started by the CLI logs to
+`$XDG_STATE_HOME/dbot/dbotd.log`.
+
+Workers are told never to push, deploy, ssh, scp or rsync; review their changes yourself.
+
+## Configuration
+
+`~/.config/dbot/config.toml` (all keys optional):
+
+```toml
+backend = "auto"          # auto (Orca if running, else pty) | pty | orca
+max_workers = 4           # concurrent workers per mission
+max_rounds = 3            # QA → Impl rework rounds before the mission is blocked
+task_timeout_min = 45     # a task running longer is marked stalled (not killed)
+plan_approval = true      # false: go from Plan straight to Recon
+impl_agent = "omp"        # planner, recon, impl, qa_verify, qa_ui
+review_agent = "codex"    # qa_review
+ring_bytes = 65536        # output kept per PTY session for `dbot tail`
+
+# Override or add an agent; the prompt is appended as the last argument.
+[agents.omp]
+cmd = ["omp", "--auto-approve"]
+```
+
+Built-in agents: `omp`, `claude`, `codex`, `fake`.
+
+## Files
+
+- `$XDG_STATE_HOME/dbot/missions/<m>/events.jsonl`: event log; the daemon replays it on start.
+- `$XDG_STATE_HOME/dbot/missions/<m>/tasks/<t>/`: `prompt.md`, `result.json`, `ask.json`.
+- `$XDG_RUNTIME_DIR/dbot.sock`: line-delimited JSON API used by the CLI.
