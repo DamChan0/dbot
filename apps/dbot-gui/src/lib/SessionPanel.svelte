@@ -85,7 +85,7 @@
   <aside class="panel" class:overlay={narrow.current} transition:fly={{ x: 40, duration: reducedMotion.current ? 0 : 260 }}>
     <header>
       <div>
-        <div class="label">{mission?.title}</div>
+        <div class="label mission" title={mission?.title}>{mission?.title}</div>
         <h2>
           {ROLE_LABEL[task.role]}
           {#if task.slice != null}<span class="slice">{mission?.slices[task.slice]?.name ?? `slice ${task.slice}`}</span>{/if}
@@ -173,6 +173,14 @@
   }
   .btn.open {
     margin-top: var(--s3);
+  }
+  .mission {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
   }
   header {
     display: flex;

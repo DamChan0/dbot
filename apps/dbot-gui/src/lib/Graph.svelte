@@ -103,10 +103,15 @@
   let box = $state();
   let cw = $state(0);
   let ch = $state(0);
+  // The overlay session panel covers the right edge: the graph fits (and may scroll) left of it.
+  const gutter = $derived(narrow.current && store.session != null ? DRAWER : 0);
   const scale = $derived(
     cw && ch
       ? Math.floor(
-          Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.min((cw - 1) / layout.width, (ch - 1) / layout.height))) * 1000,
+          Math.min(
+            MAX_SCALE,
+            Math.max(MIN_SCALE, Math.min((cw - gutter - 1) / layout.width, (ch - 1) / layout.height)),
+          ) * 1000,
         ) / 1000
       : 1,
   );
@@ -114,8 +119,7 @@
   /** Scrolls the least that brings `r` (scaled canvas px) into the part of the box still visible. */
   function reveal(r, smooth) {
     if (!box) return;
-    const hidden = narrow.current && store.session != null ? DRAWER : 0;
-    const viewW = Math.max(r.w, box.clientWidth - hidden);
+    const viewW = Math.max(r.w, box.clientWidth - gutter);
     const viewH = box.clientHeight;
     let left = box.scrollLeft;
     let top = box.scrollTop;
@@ -176,7 +180,7 @@
   bind:clientHeight={ch}
   onscroll={() => saved.set(mission.id, { left: box.scrollLeft, top: box.scrollTop })}
 >
-  <div class="sizer" style="width:{Math.floor(layout.width * scale)}px; height:{Math.floor(layout.height * scale)}px">
+  <div class="sizer" style="width:{Math.floor(layout.width * scale) + gutter}px; height:{Math.floor(layout.height * scale)}px">
     <div class="canvas" style="width:{layout.width}px; height:{layout.height}px; transform: scale({scale})">
       <svg class="edges" width={layout.width} height={layout.height} aria-hidden="true">
         <defs>

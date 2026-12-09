@@ -3,6 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import './app.css';
 import App from './App.svelte';
 import { store } from './lib/state.svelte.js';
+import { alignAnimations } from './lib/align.js';
 
 // Freeze repeating animations while nobody can see them: window hidden or minimized,
 // or not focused (no occlusion event exists, so losing focus is the proxy: a window
@@ -24,5 +25,6 @@ win.onFocusChanged(({ payload }) => {
 });
 sync();
 
+alignAnimations();
 store.start();
 mount(App, { target: document.getElementById('app') });

@@ -99,7 +99,7 @@
     border-radius: 50%;
     border: 1.5px solid var(--accent);
     opacity: 0;
-    animation: ping 2.4s steps(5) infinite;
+    animation: ping 2.4s steps(2) infinite;
   }
   .blocked li.current .node,
   .blocked li.current {
@@ -114,7 +114,7 @@
       transform: scale(0.8);
       opacity: 0.9;
     }
-    30%,
+    33.3333%,
     to {
       transform: scale(1.5);
       opacity: 0;

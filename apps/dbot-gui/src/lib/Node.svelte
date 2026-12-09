@@ -57,7 +57,7 @@
       {#if task.ask}
         <span class="ask">Question</span>
       {:else if typing}
-        <span class="typing" aria-label="writing"><i></i><i></i><i></i></span>
+        <span class="typing" aria-label="writing"><i></i></span>
       {:else}
         <span class="status">{replaced ? 'Rejected' : STATUS[task.status]}</span>
       {/if}
@@ -114,8 +114,8 @@
   .node.running .inner {
     border-color: rgba(124, 156, 255, 0.55);
   }
-  /* Pulse: an outline that grows and fades in a short stepped burst, then rests.
-     Every frame of a running animation repaints the window, so it idles most of the cycle. */
+  /* Pulse: an outline that grows and fades in a short 2-step burst, then rests; the steps sit
+     on the shared 0.4s grid (align.js), so they cost no extra repaints (G3). */
   .node.running::before {
     content: '';
     position: absolute;
@@ -123,7 +123,7 @@
     border-radius: var(--radius);
     border: 1.5px solid var(--accent);
     opacity: 0;
-    animation: pulse 2.4s steps(5) infinite;
+    animation: pulse 2.4s steps(2) infinite;
   }
   .node.asking::before {
     border-color: var(--warning);
@@ -133,7 +133,7 @@
       transform: scale(1);
       opacity: 0.7;
     }
-    30%,
+    33.3333%,
     to {
       transform: scale(1.08, 1.2);
       opacity: 0;
@@ -264,8 +264,8 @@
     border-radius: 50%;
     border: 2px solid rgba(124, 156, 255, 0.25);
     border-top-color: var(--accent);
-    /* ~8 fps is plenty for a spinner and costs a fraction of a smooth one (G3). */
-    animation: spin 1s steps(8) infinite;
+    /* Stepped on the shared 0.4s grid (see align.js): 2.5 repaints a second (G3). */
+    animation: spin 3.2s steps(8) infinite;
   }
   @keyframes spin {
     to {
@@ -278,34 +278,28 @@
     border-radius: 50%;
     border: 1.5px dashed var(--faint);
   }
+  /* Three dim dots with one bright dot stepping across: one animation, 3 frames per cycle. */
   .typing {
-    display: inline-flex;
-    gap: 3px;
-    align-items: center;
+    position: relative;
+    display: inline-block;
+    width: 21px;
+    height: 5px;
+    background: radial-gradient(circle at 2.5px 2.5px, rgba(124, 156, 255, 0.35) 2.5px, transparent 3px) 0 0 / 8px 5px
+      repeat-x;
   }
   .typing i {
+    position: absolute;
+    left: 0;
+    top: 0;
     width: 5px;
     height: 5px;
     border-radius: 50%;
     background: var(--accent);
-    animation: bounce 1s steps(3) infinite;
+    animation: scan 1.2s steps(3) infinite;
   }
-  .typing i:nth-child(2) {
-    animation-delay: 0.15s;
-  }
-  .typing i:nth-child(3) {
-    animation-delay: 0.3s;
-  }
-  @keyframes bounce {
-    0%,
-    60%,
-    100% {
-      transform: translateY(0);
-      opacity: 0.4;
-    }
-    30% {
-      transform: translateY(-4px);
-      opacity: 1;
+  @keyframes scan {
+    to {
+      transform: translateX(24px);
     }
   }
 </style>

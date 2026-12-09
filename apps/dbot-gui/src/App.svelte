@@ -132,7 +132,7 @@
   }
   .stale-note {
     position: fixed;
-    top: var(--s3);
+    bottom: var(--s3);
     right: var(--s5);
     z-index: 15;
     padding: 2px var(--s3);

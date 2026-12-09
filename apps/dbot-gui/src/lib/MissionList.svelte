@@ -151,14 +151,14 @@
     border-radius: 50%;
     background: currentColor;
     opacity: 0;
-    animation: live 2.4s steps(5) infinite;
+    animation: live 2.4s steps(2) infinite;
   }
   @keyframes live {
     from {
       transform: scale(1);
       opacity: 0.7;
     }
-    30%,
+    33.3333%,
     to {
       transform: scale(3);
       opacity: 0;
