@@ -22,11 +22,16 @@
     void finished;
     if (tab !== 'output' || session == null) return;
     let stale = false;
-    store.act({ op: 'tail', session }).then((r) => {
-      if (stale || !r) return;
-      output = plainTail(decodeB64(r.bytes));
-      queueMicrotask(() => outEl && (outEl.scrollTop = outEl.scrollHeight));
-    });
+    // Not via store.act: a session gone after a restart or a finished mission is no toast.
+    invoke('request', { req: { op: 'tail', session } })
+      .then((r) => {
+        if (stale) return;
+        output = plainTail(decodeB64(r.bytes));
+        queueMicrotask(() => outEl && (outEl.scrollTop = outEl.scrollHeight));
+      })
+      .catch((e) => {
+        if (!stale) output = String(e);
+      });
     return () => (stale = true);
   });
   $effect(() => {

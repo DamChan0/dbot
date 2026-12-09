@@ -12,6 +12,7 @@
     failed: 'Failed',
     blocked: 'Blocked',
     stalled: 'Stalled',
+    retried: 'Retried',
   };
   const JOB = {
     planner: 'Draft the plan',

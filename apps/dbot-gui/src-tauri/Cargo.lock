@@ -547,6 +547,7 @@ name = "dbotd"
 version = "0.1.0"
 dependencies = [
  "dbot-core",
+ "libc",
  "notify",
  "portable-pty",
  "serde",

@@ -48,7 +48,7 @@ const ROLE_PHASE = {
   qa_ui: 'qa',
 };
 export const roleTaskPhase = (role) => ROLE_PHASE[role];
-const FINISHED = new Set(['done', 'failed', 'blocked']);
+const FINISHED = new Set(['done', 'failed', 'blocked', 'retried']);
 export const isFinished = (status) => FINISHED.has(status);
 
 /** How long after its last output a session still shows the typing indicator. */
@@ -138,7 +138,6 @@ class Store {
         id: ev.id,
         title: ev.title,
         cwd: ev.cwd,
-        isolate: ev.isolate,
         phase: 'plan',
         round: 0,
         cancelled: false,
@@ -194,6 +193,9 @@ class Store {
       case 'TaskStalled':
         if (t && !isFinished(t.status)) t.status = 'stalled';
         break;
+      case 'TaskRetried':
+        if (t) t.status = 'retried';
+        break;
       case 'AskRaised':
         if (!t) break;
         t.ask = ev.question;
@@ -205,6 +207,13 @@ class Store {
       case 'Cancelled':
         m.cancelled = true;
         m.phase = 'blocked';
+        for (const x of m.tasks) {
+          if (!isFinished(x.status)) {
+            x.status = 'blocked';
+            x.result = { status: 'blocked', summary: 'cancelled' };
+            delete x.ask;
+          }
+        }
         break;
     }
   }

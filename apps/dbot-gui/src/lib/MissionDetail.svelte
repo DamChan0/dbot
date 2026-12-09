@@ -40,7 +40,7 @@
 <section class="detail">
   <header class="head">
     <div class="title">
-      <div class="label">Mission #{m.id}{m.isolate ? ' · isolated' : ''}</div>
+      <div class="label">Mission #{m.id}</div>
       <h1 title={m.title}>{m.title}</h1>
       <div class="sub">
         <span class="mono">{m.cwd}</span>
