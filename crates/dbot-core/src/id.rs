@@ -36,3 +36,38 @@ impl TaskId {
         (self.0 & 0xffff) as usize
     }
 }
+
+/// Workspace id, written `w0`, `w1`, ... (missions are plain numbers; the prefix keeps the
+/// two apart in the CLI and in JSON).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WsId(pub u32);
+
+impl std::fmt::Display for WsId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "w{}", self.0)
+    }
+}
+
+impl std::str::FromStr for WsId {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        s.strip_prefix('w')
+            .and_then(|n| n.parse().ok())
+            .map(WsId)
+            .ok_or_else(|| format!("bad workspace id {s:?} (expected w0, w1, ...)"))
+    }
+}
+
+impl Serialize for WsId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for WsId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}

@@ -1,16 +1,19 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{BackendKind, MissionId, Phase, Role, SessionId, TaskId, WorkerResult};
+use crate::{BackendKind, MissionId, Phase, Role, SessionId, TaskId, WorkerResult, WsId};
 
 /// Append-only mission log entry. Replaying a mission's events rebuilds its state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum Event {
-    /// Logs written before `isolate` was dropped still parse: unknown fields are ignored.
+    /// Logs written before `isolate` was dropped, or before workspaces, still parse:
+    /// unknown fields are ignored and `workspace` defaults to none.
     MissionCreated {
         id: MissionId,
         title: Box<str>,
         cwd: Box<str>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<WsId>,
     },
     PhaseEntered {
         mission: MissionId,
@@ -95,6 +98,13 @@ mod tests {
                 id: m,
                 title: "t".into(),
                 cwd: "/tmp".into(),
+                workspace: Some(crate::WsId(2)),
+            },
+            Event::MissionCreated {
+                id: m,
+                title: "t".into(),
+                cwd: "/tmp".into(),
+                workspace: None,
             },
             Event::PhaseEntered {
                 mission: m,
@@ -135,12 +145,27 @@ mod tests {
             let s = serde_json::to_string(&ev).unwrap();
             assert_eq!(serde_json::from_str::<Event>(&s).unwrap(), ev, "{s}");
         }
-        // Logs from before `isolate` was removed and `handle` was added still replay.
-        let old = r#"{"t":"MissionCreated","id":1,"title":"t","cwd":"/tmp","isolate":false}"#;
+    }
+
+    /// Logs written before `isolate` was removed, before workspaces and before Orca
+    /// handles still replay.
+    #[test]
+    fn old_logs_still_parse() {
+        let old =
+            r#"{"ts":1,"t":"MissionCreated","id":1,"title":"t","cwd":"/tmp","isolate":false}"#;
         assert!(matches!(
             serde_json::from_str::<Event>(old).unwrap(),
-            Event::MissionCreated { .. }
+            Event::MissionCreated {
+                workspace: None,
+                ..
+            }
         ));
+        let new = r#"{"t":"MissionCreated","id":1,"title":"t","cwd":"/tmp","workspace":"w12"}"#;
+        assert!(matches!(
+            serde_json::from_str::<Event>(new).unwrap(),
+            Event::MissionCreated { workspace: Some(w), .. } if w == crate::WsId(12)
+        ));
+        assert!(serde_json::from_str::<Event>(&new.replace("w12", "12")).is_err());
         let old = r#"{"t":"TaskStarted","task":259,"session":7,"backend":"pty"}"#;
         assert!(matches!(
             serde_json::from_str::<Event>(old).unwrap(),

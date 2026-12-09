@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 use crate::sched::{normalize_slices, ready};
 use crate::{
     BackendKind, Event, MissionId, Phase, ResultStatus, Role, SessionId, Slice, TaskId, TaskStatus,
-    WorkerResult,
+    WorkerResult, WsId,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -66,6 +66,7 @@ pub struct Mission {
     pub id: MissionId,
     pub title: Box<str>,
     pub cwd: Box<str>,
+    pub workspace: Option<WsId>,
     pub phase: Phase,
     pub round: u8,
     pub cancelled: bool,
@@ -101,6 +102,7 @@ impl Mission {
             id,
             title: Box::default(),
             cwd: Box::default(),
+            workspace: None,
             phase: Phase::Plan,
             round: 0,
             cancelled: false,
@@ -349,9 +351,15 @@ impl Mission {
     /// Applies one logged event. Used live (via `emit`) and for replay.
     pub fn apply_event(&mut self, ev: &Event) {
         match ev {
-            Event::MissionCreated { title, cwd, .. } => {
+            Event::MissionCreated {
+                title,
+                cwd,
+                workspace,
+                ..
+            } => {
                 self.title = title.clone();
                 self.cwd = cwd.clone();
+                self.workspace = *workspace;
             }
             Event::PhaseEntered { phase, round, .. } => {
                 self.phase = *phase;

@@ -7,5 +7,5 @@ pub mod model;
 pub mod sched;
 
 pub use event::Event;
-pub use id::{MissionId, SessionId, TaskId};
+pub use id::{MissionId, SessionId, TaskId, WsId};
 pub use model::{BackendKind, Phase, ResultStatus, Role, Slice, TaskStatus, WorkerResult};
