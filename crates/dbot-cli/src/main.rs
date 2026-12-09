@@ -6,7 +6,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use dbotd::paths::Paths;
@@ -62,6 +62,23 @@ enum Cmd {
     Cancel { mission: u16 },
     /// Print the recent output of a PTY session.
     Tail { session: u32 },
+    /// Manage workspaces (a folder, its notes and its lead).
+    Ws {
+        #[command(subcommand)]
+        cmd: WsCmd,
+    },
+    /// Talk to a workspace's lead; prints its reply.
+    Chat {
+        /// Workspace id (w0).
+        workspace: String,
+        text: String,
+    },
+    /// Show AI usage limits.
+    Usage {
+        /// Skip the daemon's 2-minute cache.
+        #[arg(long)]
+        refresh: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -69,13 +86,43 @@ enum MissionCmd {
     /// Start a new mission.
     Create {
         title: String,
-        /// Working directory for the workers (default: current directory).
+        /// Working directory for the workers (default: the workspace's, else the current one).
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Workspace id (w0); default: $DBOT_WORKSPACE.
+        #[arg(long)]
+        workspace: Option<String>,
         /// Not supported yet; refused.
         #[arg(long, hide = true)]
         isolate: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum WsCmd {
+    /// Add a workspace.
+    Create {
+        name: String,
+        /// Folder of the workspace (default: current directory).
+        #[arg(long)]
+        cwd: Option<PathBuf>,
+        /// Work on this git branch in a new worktree (created when missing).
+        #[arg(long)]
+        branch: Option<String>,
+        /// Notes every worker and the lead get.
+        #[arg(long, default_value = "")]
+        notes: String,
+        /// File to read first; repeatable.
+        #[arg(long = "context")]
+        context: Vec<PathBuf>,
+        /// Lead agent: omp, claude or codex.
+        #[arg(long)]
+        lead: Option<String>,
+    },
+    /// List workspaces.
+    List,
+    /// Remove a workspace (its folder or worktree is kept).
+    Rm { id: String },
 }
 
 fn main() -> ExitCode {
@@ -99,17 +146,34 @@ fn main() -> ExitCode {
                 MissionCmd::Create {
                     title,
                     cwd,
+                    workspace,
                     isolate,
                 },
         } => {
             if isolate {
                 return fail("--isolate is not supported yet");
             }
-            let cwd = match cwd.map_or_else(std::env::current_dir, std::fs::canonicalize) {
-                Ok(c) => c,
-                Err(e) => return fail(format_args!("bad --cwd: {e}")),
+            let workspace = workspace.or_else(|| std::env::var("DBOT_WORKSPACE").ok());
+            let cwd = match (cwd, &workspace) {
+                // The daemon takes the workspace's folder.
+                (None, Some(_)) => None,
+                (cwd, _) => match cwd.map_or_else(std::env::current_dir, std::fs::canonicalize) {
+                    Ok(c) => Some(c),
+                    Err(e) => return fail(format_args!("bad --cwd: {e}")),
+                },
             };
-            json!({"op": "create", "title": title, "cwd": cwd})
+            json!({"op": "create", "title": title, "cwd": cwd, "workspace": workspace})
+        }
+        Cmd::Ws { cmd } => return ws(&paths, cmd),
+        Cmd::Chat { workspace, text } => return chat(&paths, &workspace, &text),
+        Cmd::Usage { refresh } => {
+            return match call(&paths, &json!({"op": "usage", "refresh": refresh})) {
+                Ok(v) => {
+                    print_usage(&v);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            };
         }
         Cmd::Status { json } => {
             return match call(&paths, &json!({"op": "snapshot"})) {
@@ -156,6 +220,105 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => fail(e),
+    }
+}
+
+fn ws(paths: &Paths, cmd: WsCmd) -> ExitCode {
+    let req = match cmd {
+        WsCmd::Create {
+            name,
+            cwd,
+            branch,
+            notes,
+            context,
+            lead,
+        } => {
+            let cwd = match cwd.map_or_else(std::env::current_dir, std::fs::canonicalize) {
+                Ok(c) => c,
+                Err(e) => return fail(format_args!("bad --cwd: {e}")),
+            };
+            // Relative paths would be resolved in the daemon's folder.
+            let context: Vec<_> = context
+                .into_iter()
+                .map(|f| std::fs::canonicalize(&f).unwrap_or(f))
+                .collect();
+            json!({"op": "ws_create", "name": name, "cwd": cwd, "branch": branch,
+                   "notes": notes, "context_files": context, "lead_agent": lead})
+        }
+        WsCmd::List => {
+            return match call(paths, &json!({"op": "snapshot"})) {
+                Ok(v) => {
+                    if v["workspaces"].as_array().is_none_or(Vec::is_empty) {
+                        println!("no workspaces");
+                    }
+                    print_workspaces(&v);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            };
+        }
+        WsCmd::Rm { id } => json!({"op": "ws_delete", "id": id}),
+    };
+    match call(paths, &req) {
+        Ok(v) => {
+            match v["workspace"]["id"].as_str() {
+                Some(id) => println!(
+                    "workspace {id}  {}",
+                    v["workspace"]["cwd"].as_str().unwrap_or("")
+                ),
+                None => println!("{}", v["note"].as_str().unwrap_or("ok")),
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(e),
+    }
+}
+
+/// Sends the message, then prints the lead's replies until it is idle again.
+fn chat(paths: &Paths, workspace: &str, text: &str) -> ExitCode {
+    match chat_inner(paths, workspace, text) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(e),
+    }
+}
+
+fn chat_inner(paths: &Paths, workspace: &str, text: &str) -> Result<(), String> {
+    // Subscribed before sending, so no reply is missed.
+    let mut sub = connect(paths)?;
+    writeln!(sub, "{}", json!({"op": "subscribe"})).map_err(|e| e.to_string())?;
+    let mut sub = BufReader::new(sub);
+    let mut line = String::new();
+    sub.read_line(&mut line).map_err(|e| e.to_string())?; // snapshot
+    call(
+        paths,
+        &json!({"op": "chat", "workspace": workspace, "text": text}),
+    )?;
+    let mut busy_seen = false;
+    loop {
+        line.clear();
+        if sub.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            return Err("the daemon closed the connection".into());
+        }
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if v["workspace"] != workspace {
+            continue;
+        }
+        match v["t"].as_str() {
+            Some("Chat") if v["msg"]["role"] != "user" => {
+                let role = v["msg"]["role"].as_str().unwrap_or("");
+                let text = v["msg"]["text"].as_str().unwrap_or("");
+                if role == "lead" {
+                    println!("{text}");
+                } else {
+                    println!("[{role}] {text}");
+                }
+            }
+            Some("LeadBusy") if v["busy"] == true => busy_seen = true,
+            Some("LeadBusy") if busy_seen && v["queued"] == 0 => return Ok(()),
+            _ => {}
+        }
     }
 }
 
@@ -219,17 +382,58 @@ fn call(paths: &Paths, req: &Value) -> Result<Value, String> {
     Ok(v)
 }
 
+fn print_usage(v: &Value) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    for i in v["items"].as_array().into_iter().flatten() {
+        let reset = i["resets_at"].as_u64().map_or(String::new(), |t| {
+            let mins = t.saturating_sub(now) / 60_000;
+            format!("resets in {}h{:02}m", mins / 60, mins % 60)
+        });
+        println!(
+            "{:<14} {:<24} {:>5.1}%  {reset}  {}",
+            i["provider"].as_str().unwrap_or(""),
+            i["label"].as_str().unwrap_or(""),
+            i["used"].as_f64().unwrap_or(0.0),
+            i["account"].as_str().unwrap_or(""),
+        );
+    }
+}
+
+fn print_workspaces(v: &Value) {
+    for w in v["workspaces"].as_array().into_iter().flatten() {
+        let s = |k: &str| w[k].as_str().unwrap_or("");
+        let branch = w["branch"]
+            .as_str()
+            .map_or(String::new(), |b| format!(" [{b}]"));
+        let busy = if w["busy"] == true {
+            format!("  lead busy, {} queued", w["queued"])
+        } else {
+            String::new()
+        };
+        println!(
+            "{} {}{branch}  {}  lead: {}{busy}",
+            s("id"),
+            s("name"),
+            s("cwd"),
+            s("lead_agent")
+        );
+    }
+}
+
 fn print_status(v: &Value) {
     let empty = Vec::new();
     let missions = v["missions"].as_array().unwrap_or(&empty);
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
     println!("backend: {}", s(&v["backend"]));
+    print_workspaces(v);
     if missions.is_empty() {
         println!("no missions");
     }
     for m in missions {
         println!(
-            "#{} {}  [{} round {}{}]  {}",
+            "#{} {}  [{} round {}{}]  {}{}",
             m["id"],
             s(&m["title"]),
             s(&m["phase"]),
@@ -240,6 +444,9 @@ fn print_status(v: &Value) {
                 ""
             },
             s(&m["cwd"]),
+            m["workspace"]
+                .as_str()
+                .map_or(String::new(), |w| format!("  ({w})")),
         );
         if s(&m["phase"]) == "plan_review" {
             for (i, sl) in m["slices"].as_array().unwrap_or(&empty).iter().enumerate() {
