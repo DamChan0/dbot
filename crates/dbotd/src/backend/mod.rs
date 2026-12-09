@@ -11,16 +11,17 @@ use dbot_core::{BackendKind, SessionId};
 use tokio::sync::mpsc;
 
 use crate::config::{BackendChoice, Config};
+use crate::paths::Paths;
 pub use orca::OrcaBackend;
 pub use pty::PtyBackend;
 
 pub struct SpawnSpec<'a> {
-    /// Agent argv; the prompt is appended as the last argument.
+    /// Agent argv; `prompt` is appended as the last argument.
     pub cmd: &'a [Box<str>],
     pub cwd: &'a Path,
+    /// A short instruction pointing at the prompt file (argv is visible in `ps` and
+    /// limited in size).
     pub prompt: &'a str,
-    /// The same prompt on disk (Orca hands it to the tab's shell).
-    pub prompt_file: &'a Path,
     pub title: &'a str,
     pub env: &'a [(&'a str, String)],
 }
@@ -28,7 +29,8 @@ pub struct SpawnSpec<'a> {
 #[derive(Debug)]
 pub enum BackendMsg {
     Output(SessionId, Box<[u8]>),
-    Exited(SessionId, Option<i32>),
+    /// How the worker ended: "exited with code 1", "was killed by signal (Terminated)".
+    Exited(SessionId, Box<str>),
 }
 
 pub enum Backend {
@@ -38,14 +40,14 @@ pub enum Backend {
 
 impl Backend {
     /// `auto`: Orca if its runtime is reachable (user sees the sessions), else PTY.
-    pub fn detect(cfg: &Config) -> Self {
+    pub fn detect(cfg: &Config, paths: &Paths) -> Self {
         let use_orca = match cfg.backend {
             BackendChoice::Pty => false,
             BackendChoice::Orca => true,
             BackendChoice::Auto => orca::running(),
         };
         if use_orca {
-            Backend::Orca(OrcaBackend::default())
+            Backend::Orca(OrcaBackend::new(paths.state.join("sessions")))
         } else {
             Backend::Pty(PtyBackend::new(cfg.ring_bytes))
         }
@@ -77,10 +79,34 @@ impl Backend {
         }
     }
 
+    /// Ends the worker; PTY output stays readable with `tail`.
     pub async fn stop(&mut self, s: SessionId) -> io::Result<()> {
         match self {
             Backend::Pty(b) => b.stop(s),
             Backend::Orca(b) => b.stop(s).await,
+        }
+    }
+
+    /// Ends the worker and frees what the engine keeps for it. Orca tabs stay open for
+    /// the user to read.
+    pub fn release(&mut self, s: SessionId) -> io::Result<()> {
+        match self {
+            Backend::Pty(b) => b.release(s),
+            Backend::Orca(_) => Ok(()),
+        }
+    }
+
+    /// Backend terminal handle, persisted so a restarted engine can reach the session.
+    pub fn handle(&self, s: SessionId) -> Option<Box<str>> {
+        match self {
+            Backend::Pty(_) => None,
+            Backend::Orca(b) => b.handle(s).ok().map(Into::into),
+        }
+    }
+
+    pub fn restore(&mut self, s: SessionId, handle: &str) {
+        if let Backend::Orca(b) = self {
+            b.restore(s, handle);
         }
     }
 
@@ -105,9 +131,12 @@ impl Backend {
         }
     }
 
-    pub fn tail(&self, s: SessionId, out: &mut Vec<u8>) {
-        if let Backend::Pty(b) = self {
-            b.tail(s, out);
+    pub fn tail(&self, s: SessionId, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Backend::Pty(b) => b.tail(s, out),
+            Backend::Orca(_) => Err(io::Error::other(
+                "the session runs in an Orca tab; read its output there",
+            )),
         }
     }
 }

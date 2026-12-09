@@ -39,6 +39,7 @@ fn drive(store: &mut Store, m: MissionId) -> Mission {
                 task: *task,
                 session: SessionId(i as u32),
                 backend: BackendKind::Pty,
+                handle: None,
             };
             mission.apply_event(&ev);
             store.append(m, &ev).unwrap();
@@ -49,7 +50,6 @@ fn drive(store: &mut Store, m: MissionId) -> Mission {
         id: m,
         title: "t".into(),
         cwd: "/tmp".into(),
-        isolate: false,
     };
     mission.apply_event(&created);
     store.append(m, &created).unwrap();
@@ -121,6 +121,12 @@ fn running_task_becomes_stalled_on_replay() {
     let t = back[0].task(last.id).unwrap();
     assert_eq!(t.status, TaskStatus::Stalled);
     assert_eq!(back[0].tasks[0].status, TaskStatus::Done);
+    // Every line carries a timestamp next to the event.
+    let log =
+        std::fs::read_to_string(paths.mission_dir(MissionId(0)).join("events.jsonl")).unwrap();
+    let first: serde_json::Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    assert!(first["ts"].as_u64().unwrap() > 1_700_000_000_000, "{first}");
+    assert_eq!(first["t"], "MissionCreated");
 }
 
 #[test]

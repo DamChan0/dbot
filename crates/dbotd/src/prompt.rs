@@ -15,7 +15,8 @@ pub struct PromptCtx<'a> {
     /// Summaries of earlier phases.
     pub prior: &'a str,
     pub round: u8,
-    pub qa_findings: &'a str,
+    /// Ready-made sections (with headings): QA findings, a rejected plan and its feedback.
+    pub feedback: &'a str,
 }
 
 fn template(role: Role) -> &'static str {
@@ -59,8 +60,9 @@ pub fn render(role: Role, ctx: &PromptCtx<'_>, out: &mut String) {
             out.push_str(")\n");
         }
     }
-    if !ctx.qa_findings.is_empty() {
-        let _ = write!(out, "\n## QA findings to fix\n{}\n", ctx.qa_findings);
+    if !ctx.feedback.is_empty() {
+        out.push('\n');
+        out.push_str(ctx.feedback);
     }
 
     let extra = match role {
@@ -71,9 +73,9 @@ pub fn render(role: Role, ctx: &PromptCtx<'_>, out: &mut String) {
         _ => "",
     };
     let scope = if role == Role::Impl {
-        "Do not modify files outside your owned files."
+        "Do not modify files outside your owned files, except result/ask files in your task dir."
     } else {
-        "Do not modify any files."
+        "Do not modify any files except the result/ask files in your task dir."
     };
     let _ = write!(
         out,
@@ -131,7 +133,7 @@ mod tests {
             slices,
             prior: "plan summary",
             round: 1,
-            qa_findings: "tests fail in api",
+            feedback: "## QA findings to fix\ntests fail in api\n",
         }
     }
 

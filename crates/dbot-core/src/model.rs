@@ -75,13 +75,15 @@ pub enum TaskStatus {
     Failed,
     Blocked,
     Stalled,
+    /// Superseded by a new attempt (`dbot retry`).
+    Retried,
 }
 
 impl TaskStatus {
     pub fn is_finished(self) -> bool {
         matches!(
             self,
-            TaskStatus::Done | TaskStatus::Failed | TaskStatus::Blocked
+            TaskStatus::Done | TaskStatus::Failed | TaskStatus::Blocked | TaskStatus::Retried
         )
     }
 }

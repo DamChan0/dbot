@@ -2,7 +2,13 @@
 
 fn main() {
     let paths = dbotd::paths::Paths::from_env();
-    let mut cfg = dbotd::config::load(&paths.config);
+    let mut cfg = match dbotd::config::load(&paths.config) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("dbotd: {e}");
+            std::process::exit(1);
+        }
+    };
     if std::env::args().any(|a| a == "--fake") {
         cfg.use_fake();
     }

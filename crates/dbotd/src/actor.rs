@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -18,6 +19,7 @@ use serde::Serialize;
 use serde_json::json;
 use smallvec::SmallVec;
 use tokio::net::{UnixListener, UnixStream};
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
 use crate::backend::{Backend, BackendMsg, SpawnSpec};
@@ -28,7 +30,12 @@ use crate::prompt::{self, PromptCtx};
 use crate::store::Store;
 use crate::watch::{self, WatchMsg};
 
-/// Builds the current_thread runtime and runs the daemon until it fails.
+/// Longest accepted mission title (it is copied into every prompt).
+const MAX_TITLE: usize = 16 * 1024;
+/// Times a worker is asked to rewrite an unparseable result.json before its task fails.
+const MAX_REWRITES: u8 = 2;
+
+/// Builds the current_thread runtime and runs the daemon until it fails or is signalled.
 pub fn run_blocking(cfg: Config, paths: Paths) -> io::Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -36,14 +43,19 @@ pub fn run_blocking(cfg: Config, paths: Paths) -> io::Result<()> {
     tokio::task::LocalSet::new().block_on(&rt, run(cfg, paths))
 }
 
-/// Must run inside a `LocalSet`. Returns `AddrInUse` if another daemon answers.
+/// Must run inside a `LocalSet`. Returns `AddrInUse` if another daemon answers; returns
+/// Ok after SIGTERM/SIGINT, with the socket removed.
 pub async fn run(cfg: Config, paths: Paths) -> io::Result<()> {
-    let listener = bind(&paths.socket).await?;
     fs::create_dir_all(paths.missions())?;
+    // Prompts, results and event logs are the user's; the socket may live here too.
+    fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o700))?;
+    let listener = bind(&paths.socket).await?;
     let (watch_tx, mut watch_rx) = mpsc::channel(64);
     let _watcher = watch::spawn_watcher(paths.state.clone(), watch_tx).map_err(io::Error::other)?;
     let (backend_tx, mut backend_rx) = mpsc::channel(256);
     let (call_tx, mut call_rx) = mpsc::channel::<Call>(32);
+    let mut term = signal(SignalKind::terminate())?;
+    let mut int = signal(SignalKind::interrupt())?;
     let mut actor = Actor::new(cfg, paths, backend_tx)?;
     eprintln!(
         "dbotd: listening on {} (backend {:?}, impl agent {}, review agent {}, {} missions restored)",
@@ -66,8 +78,13 @@ pub async fn run(cfg: Config, paths: Paths) -> io::Result<()> {
             Some(w) = watch_rx.recv() => actor.watch(w).await,
             Some(b) = backend_rx.recv() => actor.backend_msg(b).await,
             _ = tick.tick() => actor.check_timeouts().await,
+            _ = term.recv() => break,
+            _ = int.recv() => break,
         }
     }
+    eprintln!("dbotd: stopping on signal");
+    let _ = fs::remove_file(&actor.paths.socket);
+    Ok(())
 }
 
 async fn bind(sock: &Path) -> io::Result<UnixListener> {
@@ -77,11 +94,23 @@ async fn bind(sock: &Path) -> io::Result<UnixListener> {
             format!("dbotd already running on {}", sock.display()),
         ));
     }
-    let _ = fs::remove_file(sock); // stale socket from a dead daemon
+    match fs::symlink_metadata(sock) {
+        // Stale socket from a dead daemon.
+        Ok(m) if m.file_type().is_socket() => fs::remove_file(sock)?,
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("{} exists and is not a socket", sock.display()),
+            ));
+        }
+        Err(_) => {}
+    }
     if let Some(d) = sock.parent() {
         fs::create_dir_all(d)?;
     }
-    UnixListener::bind(sock)
+    let l = UnixListener::bind(sock)?;
+    fs::set_permissions(sock, fs::Permissions::from_mode(0o600))?;
+    Ok(l)
 }
 
 fn blocked(msg: String) -> WorkerResult {
@@ -130,11 +159,16 @@ struct Actor {
     activity: Vec<Option<Instant>>,
     inputs: VecDeque<(MissionId, Input)>,
     effects: Vec<Effect>,
+    /// Rewrite requests sent per task for an unparseable result.json.
+    rewrites: SmallVec<[(TaskId, u8); 2]>,
+    /// Problems stopping sessions during the current request (cancel reports them).
+    warnings: Vec<String>,
 }
 
 impl Actor {
     fn new(cfg: Config, paths: Paths, backend_tx: mpsc::Sender<BackendMsg>) -> io::Result<Self> {
         let policy = cfg.policy();
+        let mut backend = Backend::detect(&cfg, &paths);
         let mut missions = Vec::new();
         let mut next_session = 0;
         for (id, events) in Store::replay(&paths)? {
@@ -143,13 +177,18 @@ impl Actor {
                 m.apply_event(ev);
             }
             m.finish_replay();
-            if let Some(s) = m.tasks.iter().filter_map(|t| t.session).max() {
-                next_session = next_session.max(s.0 + 1);
+            for t in &m.tasks {
+                if let Some(s) = t.session {
+                    next_session = next_session.max(s.0 + 1);
+                    if let Some(h) = &t.handle {
+                        backend.restore(s, h);
+                    }
+                }
             }
             missions.push(m);
         }
         Ok(Actor {
-            backend: Backend::detect(&cfg),
+            backend,
             store: Store::new(&paths),
             cfg,
             paths,
@@ -163,6 +202,8 @@ impl Actor {
             activity: Vec::new(),
             inputs: VecDeque::new(),
             effects: Vec::new(),
+            rewrites: SmallVec::new(),
+            warnings: Vec::new(),
         })
     }
 
@@ -174,6 +215,17 @@ impl Actor {
         self.idx(m)
             .map(|i| &self.missions[i])
             .ok_or_else(|| format!("no mission {m}"))
+    }
+
+    fn task(&self, t: TaskId) -> Result<&TaskInfo, String> {
+        self.mission(t.mission())?
+            .task(t)
+            .ok_or_else(|| format!("no task {t}"))
+    }
+
+    fn warn(&mut self, msg: String) {
+        eprintln!("dbotd: {msg}");
+        self.warnings.push(msg);
     }
 
     /// Results written while the engine was down are still picked up.
@@ -248,9 +300,32 @@ impl Actor {
             let Some(i) = self.idx(m) else { continue };
             let mut out = std::mem::take(&mut self.effects);
             self.missions[i].apply(input, &mut out);
+            let mut ended = false;
+            let mut idle: SmallVec<[SessionId; 2]> = SmallVec::new();
             for eff in out.drain(..) {
                 match eff {
-                    Effect::Emit(ev) => self.record(m, &ev),
+                    Effect::Emit(ev) => {
+                        match &ev {
+                            Event::TaskFinished { task, .. } | Event::TaskRetried { task } => {
+                                self.running.retain(|(t, _)| t != task);
+                                self.rewrites.retain(|(t, _)| t != task);
+                                // Only impl sessions are ever resumed.
+                                if let Some(t) = self.missions[i].task(*task)
+                                    && t.role != Role::Impl
+                                    && let Some(s) = t.session
+                                {
+                                    idle.push(s);
+                                }
+                            }
+                            Event::Cancelled { .. }
+                            | Event::PhaseEntered {
+                                phase: Phase::Done | Phase::Blocked,
+                                ..
+                            } => ended = true,
+                            _ => {}
+                        }
+                        self.record(m, &ev);
+                    }
                     Effect::Spawn {
                         task,
                         role,
@@ -263,30 +338,58 @@ impl Actor {
                 }
             }
             self.effects = out;
-            self.reap(m).await;
+            // Idle agents hold memory; Orca tabs stay for the user to read.
+            if self.backend.kind() == BackendKind::Pty {
+                for s in idle {
+                    if let Err(e) = self.backend.stop(s).await {
+                        self.warn(format!("stopping session {s}: {e}"));
+                    }
+                }
+            }
+            if ended {
+                self.reap(m).await;
+            }
         }
     }
 
-    /// Ended missions: close the log; stop sessions when cancelled, or when done on PTY
-    /// (idle agents hold memory; Orca tabs stay for the user to read).
+    /// The mission just ended. Done: free its sessions. Blocked: stop workers still
+    /// running (their results would be ignored) and, on PTY, the idle ones; their output
+    /// stays for `tail`. Cancelled: stop everything. Orca tabs of finished work stay open.
     async fn reap(&mut self, m: MissionId) {
         let Some(i) = self.idx(m) else { return };
         let mi = &self.missions[i];
-        if !mi.phase.is_terminal() {
-            return;
+        let pty = self.backend.kind() == BackendKind::Pty;
+        let done = mi.phase == Phase::Done;
+        let mut open: SmallVec<[TaskId; 4]> = SmallVec::new();
+        let mut sessions: SmallVec<[SessionId; 8]> = SmallVec::new();
+        for t in &mi.tasks {
+            let unfinished = !t.status.is_finished();
+            if unfinished {
+                open.push(t.id);
+            }
+            if let Some(s) = t.session
+                && (unfinished || mi.cancelled || pty)
+            {
+                sessions.push(s);
+            }
         }
-        let stop =
-            mi.cancelled || (mi.phase == Phase::Done && self.backend.kind() == BackendKind::Pty);
-        let sessions: SmallVec<[SessionId; 8]> = if stop {
-            mi.tasks.iter().filter_map(|t| t.session).collect()
-        } else {
-            SmallVec::new()
-        };
+        sessions.sort_unstable();
+        sessions.dedup();
+        for t in open {
+            let r = blocked("stopped: the mission is blocked".into());
+            self.emit(m, Event::TaskFinished { task: t, result: r });
+        }
         self.running.retain(|(t, _)| t.mission() != m);
+        self.rewrites.retain(|(t, _)| t.mission() != m);
         self.store.close(m);
         for s in sessions {
-            if let Err(e) = self.backend.stop(s).await {
-                eprintln!("dbotd: stopping session {s}: {e}");
+            let r = if done {
+                self.backend.release(s)
+            } else {
+                self.backend.stop(s).await
+            };
+            if let Err(e) = r {
+                self.warn(format!("stopping session {s}: {e}"));
             }
         }
     }
@@ -303,8 +406,8 @@ impl Actor {
         let dir = self.paths.task_dir(m, task);
         let prompt_file = dir.join("prompt.md");
         let mission = &self.missions[i];
-        let (mut prior, mut findings) = (String::new(), String::new());
-        context(mission, role, &mut prior, &mut findings);
+        let (mut prior, mut feedback) = (String::new(), String::new());
+        context(mission, role, slice, &mut prior, &mut feedback);
         let mut text = String::with_capacity(4096);
         prompt::render(
             role,
@@ -316,7 +419,7 @@ impl Actor {
                 slices: &mission.slices,
                 prior: &prior,
                 round: mission.round,
-                qa_findings: &findings,
+                feedback: &feedback,
             },
             &mut text,
         );
@@ -345,9 +448,11 @@ impl Actor {
         let resumed = match resume {
             Some(s) => {
                 let note = format!(
-                    "QA found problems in your slice. Read {} and follow it; it has a new result path.",
+                    "New instructions: read {} and follow it; it replaces the earlier ones and has a new result path.",
                     prompt_file.display()
                 );
+                // A session whose agent has exited cannot be resumed: spawn a fresh one,
+                // its prompt carries the previous attempt and the QA findings.
                 self.backend.send(s, &note).await.ok().map(|_| s)
             }
             None => None,
@@ -372,11 +477,12 @@ impl Actor {
                 if let Some(sl) = slice {
                     let _ = write!(title, " #{sl}");
                 }
+                // The prompt stays in its file: argv is visible in `ps` and size-limited.
+                let instruction = format!("Read {} and follow it exactly.", prompt_file.display());
                 let spec = SpawnSpec {
                     cmd,
                     cwd: &cwd,
-                    prompt: &text,
-                    prompt_file: &prompt_file,
+                    prompt: &instruction,
                     title: &title,
                     env: &env,
                 };
@@ -393,18 +499,19 @@ impl Actor {
         self.session_task[si] = Some(task);
         self.running.push((task, Instant::now()));
         let backend = self.backend.kind();
+        let handle = self.backend.handle(session);
         self.emit(
             m,
             Event::TaskStarted {
                 task,
                 session,
                 backend,
+                handle,
             },
         );
     }
 
     async fn finished(&mut self, m: MissionId, t: TaskId, r: WorkerResult) {
-        self.running.retain(|(x, _)| *x != t);
         self.inputs.push_back((m, Input::TaskFinished(t, r)));
         self.pump().await;
     }
@@ -412,10 +519,7 @@ impl Actor {
     async fn watch(&mut self, w: WatchMsg) {
         match w {
             WatchMsg::Result(m, t, r) => self.finished(m, t, r).await,
-            WatchMsg::BadResult(m, t, e) => {
-                let r = WorkerResult::failed(format!("bad result: {e}"));
-                self.finished(m, t, r).await
-            }
+            WatchMsg::BadResult(m, t, e) => self.bad_result(m, t, e).await,
             WatchMsg::Ask(m, t, question) => {
                 if self.mission(m).is_ok_and(|x| x.task(t).is_some()) {
                     eprintln!("dbotd: task {t} asks: {question}  (dbot answer {t} \"...\")");
@@ -425,24 +529,62 @@ impl Actor {
         }
     }
 
+    /// An unparseable result.json is moved aside and the worker asked to rewrite it, up
+    /// to `MAX_REWRITES` times; then the task fails with the parse error.
+    async fn bad_result(&mut self, m: MissionId, t: TaskId, err: Box<str>) {
+        let Ok(task) = self.task(t) else { return };
+        if task.status.is_finished() {
+            return;
+        }
+        let session = task.session;
+        let n = match self.rewrites.iter_mut().find(|(x, _)| *x == t) {
+            Some((_, n)) => {
+                *n += 1;
+                *n
+            }
+            None => {
+                self.rewrites.push((t, 1));
+                1
+            }
+        };
+        let dir = self.paths.task_dir(m, t);
+        if n <= MAX_REWRITES
+            && let Some(s) = session
+            && fs::rename(dir.join("result.json"), dir.join("result.bad.json")).is_ok()
+        {
+            let note = format!(
+                "Your result file {}/result.json is not valid JSON for the result contract: {err}. Write it again (to result.json.tmp, then rename it to result.json).",
+                dir.display()
+            );
+            if self.backend.send(s, &note).await.is_ok() {
+                eprintln!("dbotd: task {t}: bad result.json ({err}), asked for a rewrite");
+                return;
+            }
+        }
+        let r = WorkerResult::failed(format!("bad result.json: {err}"));
+        self.finished(m, t, r).await
+    }
+
     async fn backend_msg(&mut self, msg: BackendMsg) {
         match msg {
             BackendMsg::Output(s, bytes) => {
                 self.backend.output(s, &bytes);
                 self.note_activity(s);
             }
-            BackendMsg::Exited(s, code) => {
+            BackendMsg::Exited(s, how) => {
                 self.backend.exited(s);
                 let Some(t) = self.session_task.get(s.0 as usize).copied().flatten() else {
                     return;
                 };
                 let m = t.mission();
-                let open = self
-                    .mission(m)
-                    .is_ok_and(|x| x.task(t).is_some_and(|t| !t.status.is_finished()));
+                let open = self.task(t).is_ok_and(|t| !t.status.is_finished());
+                let dir = self.paths.task_dir(m, t);
                 // A worker that renamed result.json before exiting is handled by the watcher.
-                if open && !self.paths.task_dir(m, t).join("result.json").exists() {
-                    let msg = format!("worker exited ({code:?}) without writing result.json");
+                if open && !dir.join("result.json").exists() {
+                    let mut msg = format!("worker {how} without writing result.json");
+                    if dir.join("result.bad.json").exists() {
+                        msg.push_str(" (its last one was invalid)");
+                    }
                     self.finished(m, t, blocked(msg)).await;
                 }
             }
@@ -469,14 +611,14 @@ impl Actor {
                 continue;
             }
             eprintln!("dbotd: task {t} timed out (> {min} min), stopping it");
-            let session = self.mission(m).ok().and_then(|x| x.task(t)?.session);
+            let session = self.task(t).ok().and_then(|x| x.session);
             // Finished first, so the worker's exit is not reported as a crash.
             let r = blocked(format!("timed out after {min} min; stopped"));
             self.finished(m, t, r).await;
             if let Some(s) = session
                 && let Err(e) = self.backend.stop(s).await
             {
-                eprintln!("dbotd: stopping session {s}: {e}");
+                self.warn(format!("stopping session {s}: {e}"));
             }
         }
     }
@@ -495,6 +637,7 @@ impl Actor {
             self.subs.push(tx);
             Reply::Stream(self.snapshot(), rx)
         } else {
+            self.warnings.clear();
             Reply::Line(self.handle(req).await.unwrap_or_else(ipc::error_line))
         };
         let _ = reply.send(r);
@@ -508,6 +651,18 @@ impl Actor {
                 cwd,
                 isolate,
             } => {
+                if isolate {
+                    return Err("isolate is not supported yet".into());
+                }
+                if title.trim().is_empty() {
+                    return Err("the mission title is empty".into());
+                }
+                if title.len() > MAX_TITLE {
+                    return Err(format!(
+                        "the mission title is longer than {} KiB; put details in a file and refer to it",
+                        MAX_TITLE / 1024
+                    ));
+                }
                 let id = MissionId(self.missions.last().map_or(0, |m| m.id.0 + 1));
                 if id.0 > MissionId::MAX {
                     return Err("mission id space exhausted".into());
@@ -523,21 +678,13 @@ impl Actor {
                 fs::create_dir_all(self.paths.mission_dir(id).join("tasks"))
                     .map_err(|e| e.to_string())?;
                 self.missions.push(Mission::new(id, self.policy));
-                self.emit(
-                    id,
-                    Event::MissionCreated {
-                        id,
-                        title,
-                        cwd,
-                        isolate,
-                    },
-                );
+                self.emit(id, Event::MissionCreated { id, title, cwd });
                 self.inputs.push_back((id, Input::Start));
                 self.pump().await;
                 Ok(json!({ "ok": true, "mission": id }).to_string())
             }
             Req::Snapshot | Req::Subscribe => Ok(self.snapshot()),
-            Req::Approve { mission } | Req::Reject { mission }
+            Req::Approve { mission } | Req::Reject { mission, .. }
                 if self.mission(mission)?.phase != Phase::PlanReview =>
             {
                 Err(format!(
@@ -549,33 +696,65 @@ impl Actor {
                 self.pump().await;
                 Ok(ok())
             }
-            Req::Reject { mission } => {
-                self.inputs.push_back((mission, Input::Reject));
+            Req::Reject { mission, reason } => {
+                self.inputs.push_back((mission, Input::Reject(reason)));
                 self.pump().await;
                 Ok(ok())
+            }
+            Req::Retry { task } => {
+                let t = self.task(task)?;
+                let mi = self.mission(task.mission())?;
+                mi.check_retry(task)
+                    .map_err(|e| format!("cannot retry task {task}: {e}"))?;
+                // A still-running attempt is stopped; its late result is then ignored.
+                let old = t.session.filter(|_| !t.status.is_finished());
+                if let Some(s) = old
+                    && let Err(e) = self.backend.stop(s).await
+                {
+                    self.warn(format!("stopping session {s}: {e}"));
+                }
+                self.inputs.push_back((task.mission(), Input::Retry(task)));
+                self.pump().await;
+                Ok(json!({ "ok": true, "warnings": self.warnings }).to_string())
             }
             Req::Cancel { mission } => {
-                self.mission(mission)?;
+                let mi = self.mission(mission)?;
+                if mi.cancelled {
+                    return Err(format!("mission {mission} is already cancelled"));
+                }
+                if mi.phase == Phase::Done {
+                    return Err(format!("mission {mission} is already done"));
+                }
                 self.inputs.push_back((mission, Input::Cancel));
                 self.pump().await;
-                Ok(ok())
+                Ok(json!({ "ok": true, "warnings": self.warnings }).to_string())
             }
-            Req::Answer { task, text } => {
-                let s = self
-                    .mission(task.mission())?
-                    .task(task)
-                    .and_then(|t| t.session)
+            Req::Answer { task, text, force } => {
+                let t = self.task(task)?;
+                // Keys typed into a session that is not waiting for an answer land in
+                // whatever runs there (an idle agent, or a bare shell).
+                if t.ask.is_none() && !force {
+                    return Err(format!(
+                        "task {task} has no pending question (--force types into its session anyway)"
+                    ));
+                }
+                let s = t
+                    .session
                     .ok_or_else(|| format!("task {task} has no session"))?;
                 self.backend
                     .send(s, &text)
                     .await
                     .map_err(|e| e.to_string())?;
+                let dir = self.paths.task_dir(task.mission(), task);
+                let _ = fs::rename(dir.join("ask.json"), dir.join("ask.answered.json"));
                 self.emit(task.mission(), Event::Answered { task });
                 Ok(ok())
             }
             Req::Tail { session } => {
                 let mut raw = Vec::new();
-                self.backend.tail(session, &mut raw);
+                self.backend
+                    .tail(session, &mut raw)
+                    .map_err(|e| format!("session {session}: {e}"))?;
                 let mut b64 = String::with_capacity(raw.len() / 3 * 4 + 4);
                 ipc::b64_encode(&raw, &mut b64);
                 Ok(json!({ "ok": true, "bytes": b64 }).to_string())
@@ -591,8 +770,8 @@ impl Actor {
     }
 }
 
-/// Earlier-phase summaries and QA findings for a worker's prompt.
-fn context(m: &Mission, role: Role, prior: &mut String, findings: &mut String) {
+/// Earlier-phase summaries (`prior`) and feedback sections for a worker's prompt.
+fn context(m: &Mission, role: Role, slice: Option<u16>, prior: &mut String, feedback: &mut String) {
     fn summary(t: &TaskInfo) -> &str {
         t.result.as_ref().map_or("", |r| &r.summary)
     }
@@ -620,29 +799,64 @@ fn context(m: &Mission, role: Role, prior: &mut String, findings: &mut String) {
         }
     }
     match role {
-        Role::Impl if m.round > 0 => {
-            for t in m
+        Role::Impl => {
+            // A fresh session (resume impossible, or a retry) still learns what came before.
+            if let Some(t) = m
                 .tasks
                 .iter()
-                .filter(|t| t.role.is_qa() && t.round + 1 == m.round)
+                .rev()
+                .find(|t| t.role == Role::Impl && t.slice == slice && t.status.is_finished())
             {
-                let Some(r) = &t.result else { continue };
-                if r.status != ResultStatus::Done || !r.failed_slices.is_empty() {
-                    let _ = writeln!(findings, "{}: {}", t.role.as_str(), r.summary);
-                    for b in &r.blockers {
-                        let _ = writeln!(findings, "- {b}");
+                let _ = writeln!(
+                    prior,
+                    "Your previous attempt on this slice ({:?}): {}",
+                    t.status,
+                    summary(t)
+                );
+            }
+            if m.round > 0 {
+                for t in m.tasks.iter().filter(|t| {
+                    t.role.is_qa() && t.round + 1 == m.round && t.status != TaskStatus::Retried
+                }) {
+                    let Some(r) = &t.result else { continue };
+                    if r.status != ResultStatus::Done || !r.failed_slices.is_empty() {
+                        if feedback.is_empty() {
+                            feedback.push_str("## QA findings to fix\n");
+                        }
+                        let _ = writeln!(feedback, "{}: {}", t.role.as_str(), r.summary);
+                        for b in &r.blockers {
+                            let _ = writeln!(feedback, "- {b}");
+                        }
                     }
                 }
             }
         }
-        Role::Planner
-            if m.tasks
-                .iter()
-                .any(|t| t.role == Role::Planner && t.status == TaskStatus::Done) =>
-        {
-            findings.push_str(
-                "The previous plan was rejected or its slices had cyclic dependencies. Produce a revised plan.\n",
-            );
+        Role::Planner => {
+            let Some(t) = last_done(Role::Planner, None) else {
+                return;
+            };
+            if m.slices.is_empty() {
+                feedback.push_str(
+                    "## Previous plan\nThe previous plan had no slices, or its slices had cyclic dependencies. Produce a plan with at least one slice and acyclic deps.\n",
+                );
+                return;
+            }
+            let _ = write!(feedback, "## Rejected plan\n{}\n", summary(t));
+            for (i, s) in m.slices.iter().enumerate() {
+                let _ = write!(feedback, "{i}: {} [", s.name);
+                for (k, f) in s.files.iter().enumerate() {
+                    let _ = write!(feedback, "{}{f}", if k > 0 { ", " } else { "" });
+                }
+                let _ = writeln!(feedback, "] deps {:?}", s.deps.as_slice());
+            }
+            match m.rejection.as_deref().filter(|r| !r.trim().is_empty()) {
+                Some(r) => {
+                    let _ = write!(feedback, "\n## Reviewer feedback\n{r}\n");
+                }
+                None => {
+                    feedback.push_str("\nThe reviewer gave no reason. Produce a revised plan.\n")
+                }
+            }
         }
         _ => {}
     }

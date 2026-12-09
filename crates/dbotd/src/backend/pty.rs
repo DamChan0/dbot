@@ -1,20 +1,29 @@
 //! Workers in PTYs owned by the engine (fallback when Orca is not running).
 
 use std::io::{self, Read, Write};
+use std::time::Duration;
 
 use dbot_core::SessionId;
-use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::mpsc;
 
 use super::ring::Ring;
 use super::{BackendMsg, SpawnSpec};
 
-struct PtySession {
+/// How long a stopped worker gets to exit on SIGTERM before its group is SIGKILLed.
+const KILL_GRACE: Duration = Duration::from_secs(3);
+
+struct Live {
     writer: Box<dyn Write + Send>,
-    killer: Box<dyn ChildKiller + Send + Sync>,
     _master: Box<dyn MasterPty + Send>,
+    /// Leader of the worker's process group (portable-pty `setsid`s the child).
+    pid: i32,
+}
+
+struct PtySession {
+    /// `None` once the worker exited or was stopped; the output ring stays for `tail`.
+    live: Option<Live>,
     ring: Ring,
-    alive: bool,
 }
 
 pub struct PtyBackend {
@@ -25,6 +34,22 @@ pub struct PtyBackend {
 
 fn other(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
+}
+
+/// Signals the whole process group, so children of the worker (shells, test runners,
+/// background jobs) go too. Processes that `setsid` themselves away are out of reach.
+fn kill_group(pid: i32, sig: i32) -> io::Result<()> {
+    // SAFETY: plain syscall on a pid we spawned; no memory is shared.
+    if unsafe { libc::killpg(pid, sig) } == 0 {
+        return Ok(());
+    }
+    let e = io::Error::last_os_error();
+    // The group is already gone.
+    if e.raw_os_error() == Some(libc::ESRCH) {
+        Ok(())
+    } else {
+        Err(e)
+    }
 }
 
 impl PtyBackend {
@@ -71,7 +96,10 @@ impl PtyBackend {
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(other)?;
         let writer = pair.master.take_writer().map_err(other)?;
-        let killer = child.clone_killer();
+        let pid = child
+            .process_id()
+            .and_then(|p| i32::try_from(p).ok())
+            .ok_or_else(|| other("worker has no pid"))?;
 
         tokio::task::spawn_blocking(move || {
             let mut buf = [0u8; 8192];
@@ -88,12 +116,14 @@ impl PtyBackend {
                     }
                 }
             }
-            let code = child
-                .wait()
-                .ok()
-                .filter(|st| st.signal().is_none())
-                .map(|st| st.exit_code() as i32);
-            let _ = tx.blocking_send(BackendMsg::Exited(s, code));
+            let how: Box<str> = match child.wait() {
+                Ok(st) => match st.signal() {
+                    Some(sig) => format!("was killed by signal ({sig})").into(),
+                    None => format!("exited with code {}", st.exit_code()).into(),
+                },
+                Err(e) => format!("ended ({e})").into(),
+            };
+            let _ = tx.blocking_send(BackendMsg::Exited(s, how));
         });
 
         let i = s.0 as usize;
@@ -101,39 +131,51 @@ impl PtyBackend {
             self.sessions.resize_with(i + 1, || None);
         }
         self.sessions[i] = Some(PtySession {
-            writer,
-            killer,
-            _master: pair.master,
+            live: Some(Live {
+                writer,
+                _master: pair.master,
+                pid,
+            }),
             ring: Ring::new(self.ring_bytes),
-            alive: true,
         });
         Ok(())
     }
 
     /// Types `text` + Enter into a live session.
     pub fn send(&mut self, s: SessionId, text: &str) -> io::Result<()> {
-        let sess = self
+        let live = self
             .get(s)
-            .filter(|x| x.alive)
+            .and_then(|x| x.live.as_mut())
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "session not running"))?;
-        sess.writer.write_all(text.as_bytes())?;
-        sess.writer.write_all(b"\r")?;
-        sess.writer.flush()
+        live.writer.write_all(text.as_bytes())?;
+        live.writer.write_all(b"\r")?;
+        live.writer.flush()
     }
 
-    /// Kills the worker and frees the session (and its ring).
+    /// SIGTERM to the worker's process group, SIGKILL after a grace period. Closes the
+    /// PTY; the output ring stays for `tail`.
     pub fn stop(&mut self, s: SessionId) -> io::Result<()> {
-        let Some(mut sess) = self.sessions.get_mut(s.0 as usize).and_then(Option::take) else {
+        let Some(live) = self.get(s).and_then(|x| x.live.take()) else {
             return Ok(());
         };
-        // The child may have exited before its Exited message was handled (ESRCH = 3).
-        if sess.alive
-            && let Err(e) = sess.killer.kill()
-            && e.raw_os_error() != Some(3)
-        {
-            return Err(e);
-        }
+        let pid = live.pid;
+        kill_group(pid, libc::SIGTERM)?;
+        tokio::spawn(async move {
+            tokio::time::sleep(KILL_GRACE).await;
+            // ponytail: the pgid could be reused within the grace period; pid reuse that
+            // fast needs pid exhaustion. Track the reaped child if that ever matters.
+            let _ = kill_group(pid, libc::SIGKILL);
+        });
         Ok(())
+    }
+
+    /// Stops the session and frees its ring.
+    pub fn release(&mut self, s: SessionId) -> io::Result<()> {
+        let r = self.stop(s);
+        if let Some(x) = self.sessions.get_mut(s.0 as usize) {
+            *x = None;
+        }
+        r
     }
 
     pub fn output(&mut self, s: SessionId, bytes: &[u8]) {
@@ -142,15 +184,20 @@ impl PtyBackend {
         }
     }
 
+    /// The worker is gone: close the PTY, keep the ring.
     pub fn exited(&mut self, s: SessionId) {
         if let Some(sess) = self.get(s) {
-            sess.alive = false;
+            sess.live = None;
         }
     }
 
-    pub fn tail(&self, s: SessionId, out: &mut Vec<u8>) {
-        if let Some(Some(sess)) = self.sessions.get(s.0 as usize) {
-            sess.ring.copy_to(out);
-        }
+    pub fn tail(&self, s: SessionId, out: &mut Vec<u8>) -> io::Result<()> {
+        let sess = self
+            .sessions
+            .get(s.0 as usize)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such session"))?;
+        sess.ring.copy_to(out);
+        Ok(())
     }
 }

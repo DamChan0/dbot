@@ -74,3 +74,28 @@ fn status_json_lists_created_mission() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not waiting"));
 }
+
+#[test]
+fn broken_config_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("config/dbot")).unwrap();
+    fs::create_dir_all(root.join("run")).unwrap();
+    fs::write(
+        root.join("config/dbot/config.toml"),
+        "backend = \"pty\"\nmax_workers = 300\n",
+    )
+    .unwrap();
+    // Auto-start refuses instead of running the default agents.
+    let out = dbot(root).arg("status").output().unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("config.toml") && err.contains("line 2"),
+        "{err}"
+    );
+    assert!(!root.join("run/dbot.sock").exists());
+    let out = dbot(root).arg("daemon").output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("line 2"));
+}

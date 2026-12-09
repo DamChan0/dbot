@@ -16,6 +16,7 @@ pub enum Req {
         title: Box<str>,
         /// Absolute path of an existing directory; workers run there.
         cwd: Box<str>,
+        /// Not implemented; `true` is refused rather than silently ignored.
         #[serde(default)]
         isolate: bool,
     },
@@ -27,10 +28,20 @@ pub enum Req {
     },
     Reject {
         mission: MissionId,
+        /// Why; the next planner prompt gets it with the rejected plan.
+        #[serde(default)]
+        reason: Box<str>,
+    },
+    /// Run a failed, blocked or stuck task again.
+    Retry {
+        task: TaskId,
     },
     Answer {
         task: TaskId,
         text: Box<str>,
+        /// Type into the session even though the task has no pending question.
+        #[serde(default)]
+        force: bool,
     },
     Cancel {
         mission: MissionId,

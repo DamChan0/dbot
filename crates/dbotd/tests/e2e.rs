@@ -71,6 +71,25 @@ fn e2e_full_mission_with_qa_retry() {
         "round 0\nround 1\n"
     );
     assert_eq!(fs::read_to_string(work.join("b.txt")).unwrap(), "round 0\n");
+    // The fake worker exits after each task, so round 1 cannot resume its session: the fresh
+    // one gets the previous attempt and the QA findings in its prompt.
+    let rework = m["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["role"] == "impl" && t["round"] == 1)
+        .unwrap();
+    let id = rework["id"].as_u64().unwrap() as u32;
+    let prompt = fs::read_to_string(
+        paths
+            .task_dir(dbot_core::MissionId(0), dbot_core::TaskId(id))
+            .join("prompt.md"),
+    )
+    .unwrap();
+    assert!(
+        prompt.contains("previous attempt on this slice") && prompt.contains("a.txt incomplete"),
+        "{prompt}"
+    );
     let log = fs::read_to_string(
         paths
             .mission_dir(dbot_core::MissionId(0))

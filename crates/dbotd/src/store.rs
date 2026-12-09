@@ -2,6 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dbot_core::{Event, MissionId};
 
@@ -23,10 +24,18 @@ impl Store {
         }
     }
 
-    /// One `write` per event: a crash leaves at most a truncated last line.
+    /// One `write` per event: a crash leaves at most a truncated last line. Each line is
+    /// the event plus `"ts"` (unix ms), which replay ignores.
     pub fn append(&mut self, m: MissionId, ev: &Event) -> io::Result<()> {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
         self.buf.clear();
+        write!(self.buf, "{{\"ts\":{ts}")?;
+        let at = self.buf.len();
         serde_json::to_writer(&mut self.buf, ev)?;
+        // The event is a JSON object: its `{` becomes the separator after "ts".
+        self.buf[at] = b',';
         self.buf.push(b'\n');
         let i = match self.open.iter().position(|(id, _)| *id == m) {
             Some(i) => i,

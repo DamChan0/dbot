@@ -1,7 +1,7 @@
 use dbot_core::mission::{Effect, Input, Mission, Policy};
 use dbot_core::sched::normalize_slices;
 use dbot_core::{
-    BackendKind, Event, MissionId, Phase, ResultStatus, Role, SessionId, Slice, TaskId,
+    BackendKind, Event, MissionId, Phase, ResultStatus, Role, SessionId, Slice, TaskId, TaskStatus,
     WorkerResult,
 };
 use smallvec::{SmallVec, smallvec};
@@ -93,6 +93,7 @@ impl Harness {
                 task,
                 session,
                 backend: BackendKind::Pty,
+                handle: None,
             });
         }
         spawns
@@ -202,9 +203,10 @@ fn reject_reruns_planner() {
     let mut h = Harness::new(policy(true));
     let p = h.apply(Input::Start);
     h.finish(p[0].0, plan(two_slices()));
-    let again = h.apply(Input::Reject);
+    let again = h.apply(Input::Reject("split b".into()));
     assert_eq!(h.m.phase, Phase::Plan);
     assert_eq!(roles(&again), [Role::Planner]);
+    assert_eq!(h.m.rejection.as_deref(), Some("split b"));
 }
 
 #[test]
@@ -352,6 +354,63 @@ fn cycle_returns_to_plan() {
 }
 
 #[test]
+fn empty_plan_replans_then_blocks() {
+    let mut h = Harness::new(policy(true));
+    let mut p = h.apply(Input::Start);
+    for _ in 0..3 {
+        p = h.finish(p[0].0, plan(vec![]));
+        assert_eq!((h.m.phase, roles(&p)), (Phase::Plan, vec![Role::Planner]));
+    }
+    // A replan per allowed round (`max_rounds` = 3), then the mission stops asking.
+    assert!(h.finish(p[0].0, plan(vec![])).is_empty());
+    assert_eq!(h.m.phase, Phase::Blocked);
+}
+
+#[test]
+fn retry_reruns_blocked_phase() {
+    let mut h = Harness::new(policy(false));
+    let impls = h.run_to_impl(two_slices());
+    let blocked = WorkerResult {
+        status: ResultStatus::Blocked,
+        ..ok()
+    };
+    h.finish(impls[0].0, blocked.clone());
+    h.finish(impls[1].0, blocked);
+    assert_eq!(h.m.phase, Phase::Blocked);
+    let recon = h.m.tasks.iter().find(|t| t.role == Role::Recon).unwrap().id;
+    assert!(
+        h.m.check_retry(recon).is_err(),
+        "done tasks are not retried"
+    );
+    // Retrying one slice reruns every blocked slice of the phase, so Impl can complete.
+    let again = h.apply(Input::Retry(impls[0].0));
+    assert_eq!(h.m.phase, Phase::Impl);
+    assert_eq!(
+        again.iter().map(|s| s.2).collect::<Vec<_>>(),
+        [Some(0), Some(1)]
+    );
+    assert!(h.m.check_retry(impls[0].0).is_err(), "superseded attempt");
+    // A late result of a superseded attempt changes nothing.
+    h.finish(impls[0].0, ok());
+    assert!(h.out.is_empty());
+    h.finish(again[0].0, ok());
+    let qa = h.finish(again[1].0, ok());
+    assert_eq!(roles(&qa), [Role::QaVerify, Role::QaReview]);
+    // In a running phase a stuck attempt is retried on its own.
+    let mut h = Harness::new(policy(false));
+    let impls = h.run_to_impl(vec![slice("a", &["a.rs"], &[])]);
+    let qa = h.finish(impls[0].0, ok());
+    h.finish(qa[0].0, qa_fail(&[0]));
+    h.finish(qa[1].0, ok());
+    let stalled = h.m.tasks.last().unwrap().id;
+    assert_eq!(h.m.phase, Phase::Impl);
+    h.m.apply_event(&Event::TaskStalled { task: stalled });
+    let again = h.apply(Input::Retry(stalled));
+    assert_eq!(again.iter().map(|s| s.2).collect::<Vec<_>>(), [Some(0)]);
+    assert_eq!(h.m.task(stalled).unwrap().status, TaskStatus::Retried);
+}
+
+#[test]
 fn duplicate_result_ignored() {
     let mut h = Harness::new(policy(false));
     let impls = h.run_to_impl(two_slices());
@@ -368,6 +427,29 @@ fn cancel_blocks_and_ignores_later_results() {
     h.apply(Input::Cancel);
     assert!(h.m.cancelled);
     assert_eq!(h.m.phase, Phase::Blocked);
-    assert!(h.finish(impls[0].0, ok()).is_empty());
-    assert_eq!(h.m.phase, Phase::Blocked);
+    assert_eq!(h.m.task(impls[0].0).unwrap().status, TaskStatus::Blocked);
+    // A stopped worker's late result is not recorded at all.
+    h.finish(impls[0].0, ok());
+    assert!(h.out.is_empty());
+    assert_eq!(h.m.task(impls[0].0).unwrap().status, TaskStatus::Blocked);
+    assert!(h.m.check_retry(impls[1].0).is_err());
+}
+
+/// The Orca terminal handle is rebuilt from the log, so answer/cancel reach the tab after a
+/// daemon restart.
+#[test]
+fn replay_keeps_backend_handle() {
+    let mut h = Harness::new(policy(true));
+    let p = h.apply(Input::Start);
+    h.m.apply_event(&Event::TaskStarted {
+        task: p[0].0,
+        session: SessionId(9),
+        backend: BackendKind::Orca,
+        handle: Some("term-7".into()),
+    });
+    let t = h.m.task(p[0].0).unwrap();
+    assert_eq!(
+        (t.session, t.handle.as_deref()),
+        (Some(SessionId(9)), Some("term-7"))
+    );
 }

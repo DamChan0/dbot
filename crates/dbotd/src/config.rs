@@ -38,7 +38,7 @@ pub struct Agent {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub backend: BackendChoice,
     pub max_workers: u8,
@@ -109,6 +109,7 @@ fn default_agents() -> Vec<Agent> {
 /// `[agents.<name>] cmd = [...]` / `oneshot_cmd = [...]` entries override/extend the built-ins.
 fn agents<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Agent>, D::Error> {
     #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Entry {
         cmd: Option<Vec<Box<str>>>,
         oneshot_cmd: Option<Vec<Box<str>>>,
@@ -168,17 +169,36 @@ impl Config {
         self.impl_agent = "fake".into();
         self.review_agent = "fake".into();
     }
+
+    /// Both agents must exist with a command, before any mission depends on them.
+    pub fn validate(&self) -> Result<(), String> {
+        for name in [&self.impl_agent, &self.review_agent] {
+            let a = self
+                .agents
+                .iter()
+                .find(|a| a.name == *name)
+                .ok_or_else(|| {
+                    format!("unknown agent {name:?}: define it with [agents.{name}] cmd = [...]")
+                })?;
+            if a.cmd.is_empty() {
+                return Err(format!("agent {name:?} has an empty cmd"));
+            }
+        }
+        Ok(())
+    }
 }
 
-/// Missing file = defaults. A broken file is reported and ignored.
-pub fn load(path: &Path) -> Config {
-    match std::fs::read_to_string(path) {
-        Ok(s) => toml::from_str(&s).unwrap_or_else(|e| {
-            eprintln!("dbotd: ignoring {}: {e}", path.display());
-            Config::default()
-        }),
-        Err(_) => Config::default(),
-    }
+/// Missing file = defaults. A file that does not parse is an error: falling back to the
+/// defaults would run the real agents with approvals off.
+pub fn load(path: &Path) -> Result<Config, String> {
+    let cfg: Config = match std::fs::read_to_string(path) {
+        Ok(s) => toml::from_str(&s).map_err(|e| format!("{}: {e}", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    cfg.validate()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(cfg)
 }
 
 #[cfg(test)]
@@ -221,5 +241,25 @@ mod tests {
             &*c.agent_cmd("omp", Role::Impl).unwrap()[1],
             "--auto-approve"
         );
+    }
+
+    #[test]
+    fn broken_config_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        assert!(load(&p).is_ok(), "missing file = defaults");
+        for (bad, needle) in [
+            ("max_workers = 300\n", "line 1"),
+            ("backend = \"herdr\"\n", "line 1"),
+            ("max_workers =\n", "line 1"),
+            ("plan_approval = true\nmax_worker = 1\n", "line 2"),
+            ("[agents.x]\ncmdd = [\"x\"]\n", "line 2"),
+            ("impl_agent = \"nope\"\n", "unknown agent \"nope\""),
+            ("impl_agent = \"e\"\n[agents.e]\ncmd = []\n", "empty cmd"),
+        ] {
+            std::fs::write(&p, bad).unwrap();
+            let e = load(&p).unwrap_err();
+            assert!(e.contains(needle), "{bad:?}: {e}");
+        }
     }
 }

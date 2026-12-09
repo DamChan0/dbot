@@ -6,11 +6,11 @@ use crate::{BackendKind, MissionId, Phase, Role, SessionId, TaskId, WorkerResult
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t")]
 pub enum Event {
+    /// Logs written before `isolate` was dropped still parse: unknown fields are ignored.
     MissionCreated {
         id: MissionId,
         title: Box<str>,
         cwd: Box<str>,
-        isolate: bool,
     },
     PhaseEntered {
         mission: MissionId,
@@ -27,6 +27,9 @@ pub enum Event {
         task: TaskId,
         session: SessionId,
         backend: BackendKind,
+        /// Backend terminal handle (Orca), so a restarted engine can still reach it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handle: Option<Box<str>>,
     },
     TaskFinished {
         task: TaskId,
@@ -48,6 +51,15 @@ pub enum Event {
     },
     Cancelled {
         mission: MissionId,
+    },
+    /// Plan sent back to the planner; `reason` goes into its next prompt.
+    PlanRejected {
+        mission: MissionId,
+        reason: Box<str>,
+    },
+    /// The task is superseded by a new attempt (`dbot retry`).
+    TaskRetried {
+        task: TaskId,
     },
 }
 
@@ -83,7 +95,6 @@ mod tests {
                 id: m,
                 title: "t".into(),
                 cwd: "/tmp".into(),
-                isolate: true,
             },
             Event::PhaseEntered {
                 mission: m,
@@ -100,6 +111,7 @@ mod tests {
                 task: t,
                 session: SessionId(7),
                 backend: BackendKind::Orca,
+                handle: Some("term-1".into()),
             },
             Event::TaskFinished {
                 task: t,
@@ -113,11 +125,27 @@ mod tests {
             Event::Answered { task: t },
             Event::Approved { mission: m },
             Event::Cancelled { mission: m },
+            Event::PlanRejected {
+                mission: m,
+                reason: "split b".into(),
+            },
+            Event::TaskRetried { task: t },
         ];
         for ev in all {
             let s = serde_json::to_string(&ev).unwrap();
             assert_eq!(serde_json::from_str::<Event>(&s).unwrap(), ev, "{s}");
         }
+        // Logs from before `isolate` was removed and `handle` was added still replay.
+        let old = r#"{"t":"MissionCreated","id":1,"title":"t","cwd":"/tmp","isolate":false}"#;
+        assert!(matches!(
+            serde_json::from_str::<Event>(old).unwrap(),
+            Event::MissionCreated { .. }
+        ));
+        let old = r#"{"t":"TaskStarted","task":259,"session":7,"backend":"pty"}"#;
+        assert!(matches!(
+            serde_json::from_str::<Event>(old).unwrap(),
+            Event::TaskStarted { handle: None, .. }
+        ));
     }
 
     #[test]

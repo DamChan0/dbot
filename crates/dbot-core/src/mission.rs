@@ -21,9 +21,12 @@ pub struct Policy {
 pub enum Input {
     Start,
     Approve,
-    Reject,
+    /// Plan rejected, with the reviewer's reason for the planner (may be empty).
+    Reject(Box<str>),
     TaskFinished(TaskId, WorkerResult),
     Cancel,
+    /// Run a failed, blocked or stuck task again (see `Mission::check_retry`).
+    Retry(TaskId),
 }
 
 #[derive(Debug, PartialEq)]
@@ -53,6 +56,9 @@ pub struct TaskInfo {
     pub ask: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<WorkerResult>,
+    /// Backend terminal handle (Orca), restored into the backend after a restart.
+    #[serde(skip)]
+    pub handle: Option<Box<str>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -60,7 +66,6 @@ pub struct Mission {
     pub id: MissionId,
     pub title: Box<str>,
     pub cwd: Box<str>,
-    pub isolate: bool,
     pub phase: Phase,
     pub round: u8,
     pub cancelled: bool,
@@ -82,6 +87,12 @@ pub struct Mission {
     rework_all: bool,
     #[serde(skip)]
     scratch: SmallVec<[u16; 4]>,
+    /// Reason given with the last plan rejection.
+    #[serde(skip)]
+    pub rejection: Option<Box<str>>,
+    /// Consecutive plans without usable slices (empty or cyclic).
+    #[serde(skip)]
+    bad_plans: u8,
 }
 
 impl Mission {
@@ -90,7 +101,6 @@ impl Mission {
             id,
             title: Box::default(),
             cwd: Box::default(),
-            isolate: false,
             phase: Phase::Plan,
             round: 0,
             cancelled: false,
@@ -104,6 +114,8 @@ impl Mission {
             rework: SmallVec::new(),
             rework_all: false,
             scratch: SmallVec::new(),
+            rejection: None,
+            bad_plans: 0,
         }
     }
 
@@ -130,8 +142,10 @@ impl Mission {
                     self.queue(Role::Recon, None, None, out);
                 }
             }
-            Input::Reject => {
+            Input::Reject(reason) => {
                 if self.phase == Phase::PlanReview {
+                    let mission = self.id;
+                    self.emit(Event::PlanRejected { mission, reason }, out);
                     self.enter(Phase::Plan, self.round, out);
                     self.queue(Role::Planner, None, None, out);
                 }
@@ -142,6 +156,69 @@ impl Mission {
                 }
             }
             Input::TaskFinished(task, result) => self.finish(task, result, out),
+            Input::Retry(task) => self.retry(task, out),
+        }
+    }
+
+    /// Why `task` cannot run again, if it cannot. Only the latest attempt of a task in
+    /// the current round, while its phase is current or the mission is blocked.
+    pub fn check_retry(&self, task: TaskId) -> Result<(), &'static str> {
+        let t = self.task(task).ok_or("no such task")?;
+        if self.cancelled {
+            return Err("the mission was cancelled");
+        }
+        if matches!(t.status, TaskStatus::Done | TaskStatus::Retried) {
+            return Err("the task already finished successfully or was retried");
+        }
+        if t.round != self.round || self.newer_attempt(t) {
+            return Err("a newer attempt of this task exists");
+        }
+        if self.phase != Phase::Blocked && self.phase != t.role.phase() {
+            return Err("the mission has moved past this task's phase");
+        }
+        Ok(())
+    }
+
+    fn newer_attempt(&self, t: &TaskInfo) -> bool {
+        self.tasks[t.id.index() + 1..]
+            .iter()
+            .any(|x| x.role == t.role && x.slice == t.slice && x.round == t.round)
+    }
+
+    /// In a running phase only `task` runs again. A blocked mission re-enters the task's
+    /// phase and reruns every unsuccessful latest attempt of it, so the phase can finish.
+    fn retry(&mut self, task: TaskId, out: &mut Vec<Effect>) {
+        if self.check_retry(task).is_err() {
+            return;
+        }
+        let phase = self.tasks[task.index()].role.phase();
+        let r = self.round;
+        let blocked = self.phase == Phase::Blocked;
+        let again: SmallVec<[(TaskId, Role, Option<u16>); 4]> = self
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.id == task
+                    || (blocked
+                        && t.round == r
+                        && t.role.phase() == phase
+                        && matches!(t.status, TaskStatus::Failed | TaskStatus::Blocked)
+                        && !self.newer_attempt(t))
+            })
+            .map(|t| (t.id, t.role, t.slice))
+            .collect();
+        for &(t, ..) in &again {
+            self.emit(Event::TaskRetried { task: t }, out);
+        }
+        if blocked {
+            self.enter(phase, r, out);
+        }
+        if phase == Phase::Impl {
+            self.schedule_impl(out);
+        } else {
+            for (_, role, slice) in again {
+                self.queue(role, slice, None, out);
+            }
         }
     }
 
@@ -163,9 +240,13 @@ impl Mission {
         }
         match role {
             Role::Planner if self.slices.is_empty() => {
-                // Cyclic deps: send back to Plan.
-                self.enter(Phase::Plan, r, out);
-                self.queue(Role::Planner, None, None, out);
+                // Empty or cyclic plan: ask again, a bounded number of times.
+                if self.bad_plans > self.policy.max_rounds {
+                    self.enter(Phase::Blocked, r, out);
+                } else {
+                    self.enter(Phase::Plan, r, out);
+                    self.queue(Role::Planner, None, None, out);
+                }
             }
             Role::Planner if self.policy.plan_approval => {
                 self.enter(Phase::PlanReview, r, out);
@@ -268,15 +349,9 @@ impl Mission {
     /// Applies one logged event. Used live (via `emit`) and for replay.
     pub fn apply_event(&mut self, ev: &Event) {
         match ev {
-            Event::MissionCreated {
-                title,
-                cwd,
-                isolate,
-                ..
-            } => {
+            Event::MissionCreated { title, cwd, .. } => {
                 self.title = title.clone();
                 self.cwd = cwd.clone();
-                self.isolate = *isolate;
             }
             Event::PhaseEntered { phase, round, .. } => {
                 self.phase = *phase;
@@ -293,8 +368,20 @@ impl Mission {
                         self.rework_all = false;
                     }
                     Phase::Qa => {
+                        // Rebuilt from this round's verdicts: a retried QA phase keeps
+                        // the failures of the QA tasks that are not rerun.
                         self.rework.clear();
                         self.rework_all = false;
+                        let n = self.slices.len();
+                        for t in &self.tasks {
+                            if t.round == *round
+                                && t.role.is_qa()
+                                && t.status != TaskStatus::Retried
+                                && let Some(r) = &t.result
+                            {
+                                note_qa(&mut self.rework, &mut self.rework_all, n, r);
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -312,6 +399,7 @@ impl Mission {
                     backend: None,
                     ask: None,
                     result: None,
+                    handle: None,
                 });
                 if let (Role::Impl, Some(s)) = (role, slice)
                     && let Some(st) = self.slice_started.get_mut(*s as usize)
@@ -323,6 +411,7 @@ impl Mission {
                 task,
                 session,
                 backend,
+                handle,
             } => {
                 let Some(t) = self.task_mut(*task) else {
                     return;
@@ -330,6 +419,7 @@ impl Mission {
                 t.status = TaskStatus::Running;
                 t.session = Some(*session);
                 t.backend = Some(*backend);
+                t.handle = handle.clone();
                 if let (Role::Impl, Some(s)) = (t.role, t.slice)
                     && let Some(x) = self.slice_session.get_mut(s as usize)
                 {
@@ -353,15 +443,14 @@ impl Mission {
                 match role {
                     Role::Planner if ok => {
                         let mut s = result.slices.clone().unwrap_or_default();
-                        if s.is_empty() {
-                            s.push(Slice {
-                                name: "all".into(),
-                                ..Slice::default()
-                            });
-                        }
                         if normalize_slices(&mut s).is_err() {
                             s.clear();
                         }
+                        self.bad_plans = if s.is_empty() {
+                            self.bad_plans.saturating_add(1)
+                        } else {
+                            0
+                        };
                         let n = s.len();
                         self.slices = s;
                         self.ui_change = result.ui_change;
@@ -396,9 +485,35 @@ impl Mission {
                 }
             }
             Event::Approved { .. } => {}
+            Event::PlanRejected { reason, .. } => self.rejection = Some(reason.clone()),
+            Event::TaskRetried { task } => {
+                let Some(t) = self.task_mut(*task) else {
+                    return;
+                };
+                t.status = TaskStatus::Retried;
+                t.ask = None;
+                if let (Role::Impl, Some(s)) = (t.role, t.slice) {
+                    let s = s as usize;
+                    if s < self.slices.len() {
+                        self.slice_done[s] = false;
+                        self.slice_started[s] = false;
+                    }
+                }
+            }
             Event::Cancelled { .. } => {
                 self.cancelled = true;
                 self.phase = Phase::Blocked;
+                // Stopped workers' results (or exits) that arrive later are ignored.
+                for t in &mut self.tasks {
+                    if !t.status.is_finished() {
+                        t.status = TaskStatus::Blocked;
+                        t.ask = None;
+                        t.result = Some(WorkerResult {
+                            status: ResultStatus::Blocked,
+                            ..WorkerResult::failed("cancelled")
+                        });
+                    }
+                }
             }
         }
     }
