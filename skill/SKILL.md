@@ -28,7 +28,14 @@ dbot answer <task> "<text>"    # reply when status shows "asks: ..." (--force wi
 dbot retry <task>              # run a failed/blocked/stalled task again; resumes a blocked mission
 dbot tail <session>            # recent terminal output of a PTY worker
 dbot cancel N
+dbot ws create <name> --cwd <repo> [--branch b] [--notes "..."] [--context file]...   # workspace w0, w1...
+dbot ws list | dbot ws rm <w>  # rm keeps the folder/worktree; refused while a mission runs
+dbot chat <w> "<message>"      # talk to the workspace's lead; it may start a mission
+dbot mission create "<goal>" --workspace <w>   # or env DBOT_WORKSPACE; --cwd defaults to the workspace's
+dbot usage [--refresh]         # AI usage limits (omp usage -j, cached 2 min)
 ```
+
+A workspace groups missions of one folder and gives its workers the notes and context files. Inside a lead turn (`DBOT_WORKSPACE` is set) create missions with `dbot mission create "<goal>" --workspace "$DBOT_WORKSPACE"`.
 
 ## Using it
 

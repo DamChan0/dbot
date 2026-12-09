@@ -35,7 +35,8 @@ target/release/dbot status                 # recon → impl → qa → impl (rou
 
 `DBOT_FAKE_DELAY` (seconds per task, default 1) and `DBOT_FAKE_QA_FAILS` (QA rounds that fail,
 default 1) set in the daemon's environment change the script's behaviour. Instead of `--fake`
-you can put `impl_agent = "fake"` and `review_agent = "fake"` in the config.
+you can put `impl_agent = "fake"` and `review_agent = "fake"` in the config. `--fake` also
+replaces the workspace lead (see below).
 
 ## Run with real workers
 
@@ -74,6 +75,47 @@ target/release/dbot cancel 0
 they edit files and run commands in `--cwd` without asking. The prompt forbids push, deploy,
 ssh, scp and rsync, but nothing enforces it: use a repo you can reset, and review the diff.
 
+## Workspaces and the lead
+
+A workspace is a folder (or a git worktree), notes for the agents, context files and a *lead*
+(팀장): an agent conversation you chat with. The lead turns a message into a mission by running
+`dbot mission create ... --workspace <id>` itself; the workers of that workspace get the notes
+and the context files in their prompt (`## Context`).
+
+```sh
+dbot ws create demo --cwd ~/project/foo --notes "tabs, no new deps" --context ~/project/foo/DESIGN.md
+dbot ws create feat --cwd ~/project/foo --branch feat/x    # git worktree add <data>/dbot/worktrees/w1-feat-x -b feat/x
+dbot ws list
+dbot chat w0 "a.txt 만들어줘"       # prints the lead's reply and the mission events it caused
+dbot mission create "..." --workspace w0   # or DBOT_WORKSPACE=w0; --cwd defaults to the workspace's
+dbot ws rm w0                              # refused while a mission of it is running
+dbot usage [--refresh]                     # `omp usage -j`, cached 2 min in the daemon
+```
+
+- One turn at a time per workspace; further messages queue (8 at most, then refused with an
+  error). `chat_stop` kills the running turn (the queue goes on). A turn that runs longer than
+  `lead_timeout_secs` (600) is killed with its process group. A reply is cut at 256 KiB.
+- Every chat line is appended to `workspaces/<w>/chat.jsonl` (role `user`, `lead` or `system`);
+  the daemon keeps no history in memory. `system` lines report the missions of the workspace,
+  e.g. `mission m3: 계획 승인 대기`.
+- `ws rm` deletes the workspace record and chat, never the folder or worktree. `--branch`
+  needs a git repository; git's own error comes back verbatim. The worktree is created before
+  the workspace exists, and the workspace's folder becomes the worktree (`repo` keeps the original).
+- The lead runs the `dbot` that started the daemon (its directory goes first in `PATH`).
+
+Lead command per agent (checked against each CLI's `--help` and, for omp, a real two-turn run),
+all in the workspace folder, message last, one turn per message:
+
+| agent | command | conversation |
+|---|---|---|
+| `omp` (default) | `omp -p --auto-approve --session-dir <ws>/lead [-c] --append-system-prompt <ws>/lead/brief.md -- "<msg>"` | `-c` continues the session in `lead/` once its `*.jsonl` exists; `brief.md` is rewritten every turn |
+| `claude` | `claude -p --dangerously-skip-permissions --session-id <uuid> \| --resume <uuid> -- "<brief + msg>"` | uuid kept in `lead/claude.id` after the first successful turn; the brief goes into the message because claude freezes the system prompt at the first request |
+| `codex` | `codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -- "<brief + last 20 chat lines + msg>"` | none: `codex exec resume --last` takes the newest session of the folder, which the workers' codex runs share, so every turn starts fresh and gets the recent chat |
+
+Set `lead_agent` per workspace (`--lead claude`). `DBOT_FAKE_LEAD=1` in the daemon's
+environment (or `dbot daemon --fake`) swaps the real lead for `scripts/fake-lead.sh`, which
+creates a mission from the message (or approves one for `승인 N`) and answers in Korean.
+
 ## Configuration
 
 `~/.config/dbot/config.toml` (all keys optional). A file that does not parse, an unknown key or
@@ -89,6 +131,9 @@ plan_approval = true      # false: go from Plan straight to Recon
 impl_agent = "omp"        # planner, recon, impl, qa_verify, qa_ui
 review_agent = "codex"    # qa_review
 ring_bytes = 65536        # output kept per PTY session for `dbot tail`
+lead_timeout_secs = 600   # a lead turn running longer is killed
+lead_cmd = ["sh", "-c", "echo $1", "lead"]   # replaces the real lead; the message is appended (tests)
+usage_cmd = ["omp", "usage", "-j"]          # what `dbot usage` runs
 
 # Override or add an agent. "Read <task dir>/prompt.md and follow it exactly." is appended as
 # the last argument. oneshot_cmd (optional) runs every role but impl: those sessions are never
@@ -128,3 +173,6 @@ Needs the WebKitGTK 4.1 development packages (`libwebkit2gtk-4.1-dev`).
 - `$XDG_RUNTIME_DIR/dbot.sock` (mode 0600): line-delimited JSON API used by the CLI. Without
   `XDG_RUNTIME_DIR` it is `$XDG_STATE_HOME/dbot/dbot.sock` (state dir 0700). SIGTERM/SIGINT
   remove it.
+- `$XDG_STATE_HOME/dbot/workspaces/<w>/`: `workspace.json`, `chat.jsonl` (`ts`, `role`, `text`,
+  `mission?`), `lead/` (the lead's session, `brief.md`, `stderr.log`).
+- `$XDG_DATA_HOME/dbot/worktrees/<w>-<branch>/`: worktrees made by `ws create --branch`.
