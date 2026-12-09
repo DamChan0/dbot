@@ -1,11 +1,12 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use dbotd::config::{Agent, BackendChoice, Config};
 use dbotd::paths::Paths;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Agent that prints a line, then writes a one-slice planner result via tmp + rename.
 const PLANNER: &str = r#"echo planning; sleep 0.3; printf '%s' '{"status":"done","summary":"plan","slices":[{"name":"a"}]}' > "$DBOT_TASK_DIR/result.json.tmp" && mv "$DBOT_TASK_DIR/result.json.tmp" "$DBOT_TASK_DIR/result.json""#;
@@ -260,4 +261,525 @@ fn bad_result_is_rewritten() {
         std::fs::read_to_string(tdir.join("result.bad.json")).unwrap(),
         "nope"
     );
+}
+
+// ---- workspaces, lead chat, usage ----
+
+fn with_lead(script: &str) -> Config {
+    // argv: sh -c <script> lead <message>, so the message is $1.
+    Config {
+        lead_cmd: Some(vec!["sh".into(), "-c".into(), script.into(), "lead".into()]),
+        ..config()
+    }
+}
+
+fn create_ws(c: &mut Client, extra: Value) -> Value {
+    let mut req = json!({"op": "ws_create", "name": "demo", "cwd": "/tmp"});
+    req.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    c.call(&req.to_string())
+}
+
+fn chat(c: &mut Client, ws: &str, text: &str) -> Value {
+    c.call(&json!({"op": "chat", "workspace": ws, "text": text}).to_string())
+}
+
+fn history(c: &mut Client, ws: &str) -> Vec<Value> {
+    let r = c.call(&json!({"op": "chat_history", "workspace": ws}).to_string());
+    r["messages"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{r}"))
+        .clone()
+}
+
+/// Polls the chat history until `done` holds.
+fn wait_history(c: &mut Client, ws: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let h = history(c, ws);
+        if done(&h) {
+            return h;
+        }
+        assert!(Instant::now() < deadline, "history never matched: {h:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn texts(h: &[Value], role: &str) -> Vec<String> {
+    h.iter()
+        .filter(|m| m["role"] == role)
+        .map(|m| m["text"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn workspace_roundtrip_and_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = start(dir.path());
+    let mut sub = Client::new(&p);
+    assert!(sub.call(r#"{"op":"subscribe"}"#)["workspaces"].is_array());
+    let mut c = Client::new(&p);
+    let r = create_ws(
+        &mut c,
+        json!({"notes": "use tabs", "context_files": ["/tmp/NOTES.md"], "lead_agent": "claude"}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let w = &r["workspace"];
+    assert_eq!(
+        (w["id"].as_str(), w["cwd"].as_str()),
+        (Some("w0"), Some("/tmp"))
+    );
+    assert_eq!(w["lead_agent"], "claude");
+    assert_eq!(
+        (w["busy"].clone(), w["queued"].clone()),
+        (json!(false), json!(0))
+    );
+    assert_eq!(sub.line()["t"], "WorkspaceChanged");
+
+    let r = c.call(r#"{"op":"ws_update","id":"w0","name":"renamed","notes":"n2"}"#);
+    assert_eq!(r["workspace"]["name"], "renamed", "{r}");
+    assert_eq!(r["workspace"]["lead_agent"], "claude");
+    assert_eq!(sub.line()["workspace"]["notes"], "n2");
+    let s = c.call(r#"{"op":"snapshot"}"#);
+    assert_eq!(
+        s["workspaces"][0]["context_files"],
+        json!(["/tmp/NOTES.md"])
+    );
+
+    for bad in [
+        r#"{"op":"ws_create","name":" ","cwd":"/tmp"}"#,
+        r#"{"op":"ws_create","name":"x","cwd":"relative"}"#,
+        r#"{"op":"ws_update","id":"w9"}"#,
+        r#"{"op":"ws_delete","id":"nope"}"#,
+        r#"{"op":"chat","workspace":"w9","text":"hi"}"#,
+        r#"{"op":"chat","workspace":"w0","text":"  "}"#,
+    ] {
+        assert_eq!(c.call(bad)["ok"], false, "{bad}");
+    }
+    let r = c.call(r#"{"op":"ws_delete","id":"w0"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r["note"].as_str().unwrap().contains("untouched"), "{r}");
+    assert_eq!(sub.line(), json!({"t": "WorkspaceDeleted", "id": "w0"}));
+    assert!(
+        c.call(r#"{"op":"snapshot"}"#)["workspaces"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // A deleted workspace's id is not handed out again while the daemon runs.
+    assert_eq!(create_ws(&mut c, json!({}))["workspace"]["id"], "w1");
+}
+
+/// A daemon process on its own XDG dirs, so it can be killed and started again.
+fn spawn_daemon(root: &Path) -> (Child, Paths) {
+    let child = Command::new(env!("CARGO_BIN_EXE_dbotd"))
+        .env("HOME", root)
+        .env("XDG_STATE_HOME", root.join("state"))
+        .env("XDG_RUNTIME_DIR", root.join("run"))
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_DATA_HOME", root.join("data"))
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let paths = Paths {
+        state: root.join("state/dbot"),
+        socket: root.join("run/dbot.sock"),
+        config: root.join("config/dbot/config.toml"),
+        data: root.join("data/dbot"),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while UnixStream::connect(&paths.socket).is_err() {
+        assert!(Instant::now() < deadline, "daemon did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (child, paths)
+}
+
+#[test]
+fn workspaces_and_chat_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("config/dbot")).unwrap();
+    std::fs::create_dir_all(root.join("run")).unwrap();
+    std::fs::write(
+        root.join("config/dbot/config.toml"),
+        "lead_cmd = [\"sh\", \"-c\", \"echo reply:$1\", \"lead\"]\n",
+    )
+    .unwrap();
+    let (mut d, p) = spawn_daemon(root);
+    let mut c = Client::new(&p);
+    create_ws(&mut c, json!({"notes": "keep me"}));
+    create_ws(&mut c, json!({"name": "second"}));
+    assert_eq!(chat(&mut c, "w1", "hello")["queued"], 0);
+    wait_history(&mut c, "w1", |h| texts(h, "lead") == ["reply:hello"]);
+    d.kill().unwrap();
+    d.wait().unwrap();
+
+    let (mut d, p) = spawn_daemon(root);
+    let mut c = Client::new(&p);
+    let s = c.call(r#"{"op":"snapshot"}"#);
+    let names: Vec<_> = s["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["name"].clone())
+        .collect();
+    assert_eq!(names, [json!("demo"), json!("second")]);
+    assert_eq!(s["workspaces"][0]["notes"], "keep me");
+    let h = history(&mut c, "w1");
+    assert_eq!(
+        (texts(&h, "user"), texts(&h, "lead")),
+        (vec!["hello".to_owned()], vec!["reply:hello".to_owned()])
+    );
+    assert_eq!(create_ws(&mut c, json!({}))["workspace"]["id"], "w2");
+    d.kill().unwrap();
+    d.wait().unwrap();
+}
+
+#[test]
+fn chat_goes_busy_queued_then_drains_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = start_with(dir.path(), with_lead(r#"sleep 0.2; echo "reply: $1""#));
+    let mut c = Client::new(&p);
+    create_ws(&mut c, json!({}));
+    let mut sub = Client::new(&p);
+    sub.call(r#"{"op":"subscribe"}"#);
+
+    // One turn running, then up to 8 waiting; the next one is refused.
+    for (i, t) in ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+        .iter()
+        .enumerate()
+    {
+        let r = chat(&mut c, "w0", t);
+        assert_eq!(r, json!({"ok": true, "queued": i}), "{t}");
+    }
+    let r = chat(&mut c, "w0", "j");
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("busy"), "{r}");
+    let s = c.call(r#"{"op":"snapshot"}"#);
+    assert_eq!(
+        (
+            s["workspaces"][0]["busy"].clone(),
+            s["workspaces"][0]["queued"].clone()
+        ),
+        (json!(true), json!(8))
+    );
+
+    let h = wait_history(&mut c, "w0", |h| texts(h, "lead").len() == 9);
+    let order: Vec<String> = "abcdefghi".chars().map(String::from).collect();
+    assert_eq!(texts(&h, "user"), order);
+    let want: Vec<String> = order.iter().map(|t| format!("reply: {t}")).collect();
+    assert_eq!(texts(&h, "lead"), want);
+    assert!(!texts(&h, "user").contains(&"j".to_owned()));
+
+    // The subscriber saw the queue shrink and finally the idle state.
+    let mut queued = Vec::new();
+    loop {
+        let ev = sub.line();
+        if ev["t"] == "LeadBusy" {
+            queued.push((
+                ev["busy"].as_bool().unwrap(),
+                ev["queued"].as_u64().unwrap(),
+            ));
+            if ev["busy"] == false {
+                break;
+            }
+        }
+    }
+    assert_eq!(queued.last(), Some(&(false, 0)));
+    assert!(
+        queued.contains(&(true, 8)) && queued.contains(&(true, 0)),
+        "{queued:?}"
+    );
+    let s = c.call(r#"{"op":"snapshot"}"#);
+    assert_eq!(s["workspaces"][0]["busy"], false);
+}
+
+#[test]
+fn stop_kills_the_turn_and_the_queue_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = start_with(
+        dir.path(),
+        with_lead(r#"[ "$1" = slow ] && sleep 30; echo "reply: $1""#),
+    );
+    let mut c = Client::new(&p);
+    create_ws(&mut c, json!({}));
+    chat(&mut c, "w0", "slow");
+    assert_eq!(chat(&mut c, "w0", "next")["queued"], 1);
+    assert_eq!(c.call(r#"{"op":"chat_stop","workspace":"w0"}"#)["ok"], true);
+    let h = wait_history(&mut c, "w0", |h| texts(h, "lead") == ["reply: next"]);
+    assert_eq!(texts(&h, "system"), ["중단됨"]);
+}
+
+#[test]
+fn timeout_kills_the_process_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let pidfile = dir.path().join("child.pid");
+    let script = format!("sleep 60 & echo $! > {}; wait", pidfile.display());
+    let mut cfg = with_lead(&script);
+    cfg.lead_timeout_secs = 1;
+    let p = start_with(dir.path(), cfg);
+    let mut c = Client::new(&p);
+    create_ws(&mut c, json!({}));
+    chat(&mut c, "w0", "hang");
+    let h = wait_history(&mut c, "w0", |h| !texts(h, "system").is_empty());
+    assert!(texts(&h, "system")[0].contains("시간 초과"), "{h:?}");
+    // The background child of the lead's shell is gone too (or a reaped-later zombie).
+    let pid = std::fs::read_to_string(&pidfile).unwrap().trim().to_owned();
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    assert!(
+        stat.is_empty() || stat.contains(") Z"),
+        "child {pid} survived: {stat}"
+    );
+    assert_eq!(
+        c.call(r#"{"op":"snapshot"}"#)["workspaces"][0]["busy"],
+        false
+    );
+}
+
+#[test]
+fn lead_stdout_is_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = start_with(
+        dir.path(),
+        with_lead("head -c 600000 /dev/zero | tr '\\0' x"),
+    );
+    let mut c = Client::new(&p);
+    create_ws(&mut c, json!({}));
+    chat(&mut c, "w0", "big");
+    let h = wait_history(&mut c, "w0", |h| !texts(h, "lead").is_empty());
+    let len = texts(&h, "lead")[0].len();
+    assert!((256 * 1024..256 * 1024 + 200).contains(&len), "{len}");
+}
+
+#[test]
+fn failing_lead_is_reported_in_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = start_with(dir.path(), with_lead("echo broken >&2; exit 3"));
+    let mut c = Client::new(&p);
+    create_ws(&mut c, json!({}));
+    chat(&mut c, "w0", "hi");
+    let h = wait_history(&mut c, "w0", |h| !texts(h, "system").is_empty());
+    let sys = &texts(&h, "system")[0];
+    assert!(sys.contains("lead 실패") && sys.contains("broken"), "{sys}");
+}
+
+#[test]
+fn workspace_mission_gets_context_and_blocks_deletion_while_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = start(dir.path());
+    let mut c = Client::new(&p);
+    create_ws(
+        &mut c,
+        json!({"notes": "use tabs", "context_files": ["/tmp/DESIGN.md"]}),
+    );
+    // No cwd: the workspace's folder is used.
+    let r = c.call(r#"{"op":"create","title":"do it","workspace":"w0"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(c.call(r#"{"op":"create","title":"x"}"#)["ok"], false);
+    assert_eq!(
+        c.call(r#"{"op":"create","title":"x","workspace":"w5"}"#)["ok"],
+        false
+    );
+    let s = c.wait("plan_review");
+    assert_eq!(
+        (
+            s["missions"][0]["workspace"].as_str(),
+            s["missions"][0]["cwd"].as_str()
+        ),
+        (Some("w0"), Some("/tmp"))
+    );
+
+    let prompt = std::fs::read_to_string(
+        p.task_dir(dbot_core::MissionId(0), dbot_core::TaskId(0))
+            .join("prompt.md"),
+    )
+    .unwrap();
+    assert!(
+        prompt.contains("use tabs") && prompt.contains("- /tmp/DESIGN.md"),
+        "{prompt}"
+    );
+
+    let r = c.call(r#"{"op":"ws_delete","id":"w0"}"#);
+    assert!(
+        r["error"].as_str().unwrap().contains("running mission"),
+        "{r}"
+    );
+    let h = history(&mut c, "w0");
+    assert_eq!(texts(&h, "system"), ["mission m0: 계획 승인 대기"]);
+    assert_eq!(h[0]["mission"], 0);
+
+    c.call(r#"{"op":"cancel","mission":0}"#);
+    assert_eq!(
+        texts(&history(&mut c, "w0"), "system").last().unwrap(),
+        "mission m0: 취소됨"
+    );
+    assert_eq!(c.call(r#"{"op":"ws_delete","id":"w0"}"#)["ok"], true);
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).trim().to_owned()
+}
+
+#[test]
+fn workspace_branch_makes_a_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    );
+    git(&repo, &["branch", "dev"]);
+    let p = start(dir.path());
+    let mut c = Client::new(&p);
+    let at = |id: &str| format!("{}/worktrees/{id}", p.data.display());
+
+    // New branch: `-b`.
+    let r = create_ws(&mut c, json!({"cwd": repo, "branch": "feat/x"}));
+    assert_eq!(r["ok"], true, "{r}");
+    let w = &r["workspace"];
+    assert_eq!(w["cwd"], at("w0-feat-x"));
+    assert_eq!(
+        (w["repo"].as_str(), w["branch"].as_str()),
+        (repo.to_str(), Some("feat/x"))
+    );
+    assert_eq!(
+        git(
+            Path::new(w["cwd"].as_str().unwrap()),
+            &["branch", "--show-current"]
+        ),
+        "feat/x"
+    );
+    // Existing branch: no `-b`.
+    let r = create_ws(&mut c, json!({"cwd": repo, "branch": "dev"}));
+    assert_eq!(r["workspace"]["cwd"], at("w1-dev"), "{r}");
+    // git's own message comes back: the branch is checked out in w0 already.
+    let r = create_ws(&mut c, json!({"cwd": repo, "branch": "feat/x"}));
+    assert!(r["error"].as_str().unwrap().contains("feat/x"), "{r}");
+    // Not a repository.
+    let r = create_ws(&mut c, json!({"cwd": "/tmp", "branch": "b"}));
+    assert!(
+        r["error"]
+            .as_str()
+            .unwrap()
+            .contains("not a git repository"),
+        "{r}"
+    );
+    // Deleting keeps the worktree and says so.
+    let r = c.call(r#"{"op":"ws_delete","id":"w0"}"#);
+    assert!(
+        r["note"].as_str().unwrap().contains("worktree is kept"),
+        "{r}"
+    );
+    assert!(Path::new(&at("w0-feat-x")).join(".git").exists());
+}
+
+#[test]
+fn usage_is_cached_and_shared_between_concurrent_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let counter = dir.path().join("runs");
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/omp-usage.json");
+    let script = format!("echo x >> {}; sleep 0.3; cat {fixture}", counter.display());
+    let cfg = Config {
+        usage_cmd: vec!["sh".into(), "-c".into(), script.into()],
+        ..config()
+    };
+    let p = start_with(dir.path(), cfg);
+    let runs = || {
+        std::fs::read_to_string(&counter)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let (mut a, mut b) = (Client::new(&p), Client::new(&p));
+    // Both requests are in flight before either is answered: one fetch.
+    for c in [&mut a, &mut b] {
+        c.0.get_mut().write_all(b"{\"op\":\"usage\"}\n").unwrap();
+    }
+    let (ra, rb) = (a.line(), b.line());
+    assert_eq!(ra, rb);
+    assert_eq!(ra["ok"], true, "{ra}");
+    assert!(ra["fetched_at"].as_u64().unwrap() > 1_000_000_000_000);
+    let item = ra["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == "anthropic:7d")
+        .unwrap();
+    assert_eq!(
+        (item["provider"].as_str(), item["label"].as_str()),
+        (Some("anthropic"), Some("Claude 7 Day"))
+    );
+    assert!(item["used"].is_number() && item["resets_at"].is_number());
+    assert_eq!(runs(), 1);
+    // Served from the cache, then refreshed on request.
+    assert_eq!(a.call(r#"{"op":"usage"}"#), ra);
+    assert_eq!(runs(), 1);
+    assert_eq!(a.call(r#"{"op":"usage","refresh":true}"#)["ok"], true);
+    assert_eq!(runs(), 2);
+}
+
+#[test]
+fn usage_failure_is_an_error_and_not_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        usage_cmd: vec!["sh".into(), "-c".into(), "echo boom >&2; exit 3".into()],
+        ..config()
+    };
+    let p = start_with(dir.path(), cfg);
+    let mut c = Client::new(&p);
+    for _ in 0..2 {
+        let r = c.call(r#"{"op":"usage"}"#);
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].as_str().unwrap().contains("boom"), "{r}");
+    }
+}
+
+#[test]
+fn dbotd_help_prints_usage_instead_of_starting() {
+    let run = |arg: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_dbotd"))
+            .arg(arg)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while c.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                c.kill().unwrap();
+                panic!("dbotd {arg} kept running");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        c.wait_with_output().unwrap()
+    };
+    let o = run("--help");
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("usage: dbotd"));
+    let o = run("--bogus");
+    assert_eq!(o.status.code(), Some(2));
 }

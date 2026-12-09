@@ -50,6 +50,7 @@ fn drive(store: &mut Store, m: MissionId) -> Mission {
         id: m,
         title: "t".into(),
         cwd: "/tmp".into(),
+        workspace: None,
     };
     mission.apply_event(&created);
     store.append(m, &created).unwrap();
@@ -145,4 +146,29 @@ fn truncated_last_line_ignored() {
     drop(f);
     let back = restore(&paths);
     assert_eq!((back[0].phase, back[0].round), (live.phase, live.round));
+}
+
+/// A log from before workspaces replays as a workspace-less mission; a new one keeps its workspace.
+#[test]
+fn old_log_replays_without_workspace_and_new_log_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    for (id, created) in [
+        (
+            0,
+            r#"{"ts":1,"t":"MissionCreated","id":0,"title":"old","cwd":"/tmp","isolate":false}"#,
+        ),
+        (
+            1,
+            r#"{"ts":1,"t":"MissionCreated","id":1,"title":"new","cwd":"/tmp","workspace":"w4"}"#,
+        ),
+    ] {
+        let d = paths.mission_dir(MissionId(id));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("events.jsonl"), format!("{created}\n")).unwrap();
+    }
+    let back = restore(&paths);
+    assert_eq!(back.len(), 2);
+    assert_eq!(back[0].workspace, None);
+    assert_eq!(back[1].workspace, Some(dbot_core::WsId(4)));
 }

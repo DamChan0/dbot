@@ -1,0 +1,326 @@
+{
+  "generatedAt": 1796822277903,
+  "reports": [
+    {
+      "provider": "openai-codex",
+      "fetchedAt": 1796822144099,
+      "limits": [
+        {
+          "id": "openai-codex:primary",
+          "label": "5 hours",
+          "scope": {
+            "provider": "openai-codex",
+            "windowId": "5h",
+            "shared": true
+          },
+          "window": {
+            "id": "5h",
+            "label": "5 hours",
+            "durationMs": 18000000,
+            "resetsAt": 1796833067000
+          },
+          "amount": {
+            "used": 4,
+            "limit": 100,
+            "remaining": 96,
+            "usedFraction": 0.04,
+            "remainingFraction": 0.96,
+            "unit": "percent"
+          },
+          "status": "ok"
+        },
+        {
+          "id": "openai-codex:secondary",
+          "label": "7 days",
+          "scope": {
+            "provider": "openai-codex",
+            "windowId": "7d",
+            "shared": true
+          },
+          "window": {
+            "id": "7d",
+            "label": "7 days",
+            "durationMs": 604800000,
+            "resetsAt": 1796915592000
+          },
+          "amount": {
+            "used": 19,
+            "limit": 100,
+            "remaining": 81,
+            "usedFraction": 0.19,
+            "remainingFraction": 0.81,
+            "unit": "percent"
+          },
+          "status": "ok"
+        }
+      ],
+      "resetCredits": {
+        "availableCount": 0
+      },
+      "metadata": {
+        "planType": "plus",
+        "allowed": true,
+        "limitReached": false,
+        "email": "user1@example.com",
+        "accountId": "00000000-0000-4000-8000-000000000002",
+        "meterStates": {
+          "chat": {
+            "allowed": true,
+            "limitReached": false
+          }
+        },
+        "orgId": "00000000-0000-4000-8000-000000000002",
+        "orgName": "org",
+        "credentialId": 1
+      }
+    },
+    {
+      "provider": "openai-codex",
+      "fetchedAt": 1796822265372,
+      "limits": [
+        {
+          "id": "openai-codex:primary",
+          "label": "5 hours",
+          "scope": {
+            "provider": "openai-codex",
+            "windowId": "5h",
+            "shared": true
+          },
+          "window": {
+            "id": "5h",
+            "label": "5 hours",
+            "durationMs": 18000000,
+            "resetsAt": 1796839622000
+          },
+          "amount": {
+            "used": 0,
+            "limit": 100,
+            "remaining": 100,
+            "usedFraction": 0,
+            "remainingFraction": 1,
+            "unit": "percent"
+          },
+          "status": "ok"
+        },
+        {
+          "id": "openai-codex:secondary",
+          "label": "7 days",
+          "scope": {
+            "provider": "openai-codex",
+            "windowId": "7d",
+            "shared": true
+          },
+          "window": {
+            "id": "7d",
+            "label": "7 days",
+            "durationMs": 604800000,
+            "resetsAt": 1796888663000
+          },
+          "amount": {
+            "used": 20,
+            "limit": 100,
+            "remaining": 80,
+            "usedFraction": 0.2,
+            "remainingFraction": 0.8,
+            "unit": "percent"
+          },
+          "status": "ok"
+        }
+      ],
+      "resetCredits": {
+        "availableCount": 0
+      },
+      "metadata": {
+        "planType": "team",
+        "allowed": true,
+        "limitReached": false,
+        "email": "user3@example.com",
+        "accountId": "00000000-0000-4000-8000-000000000004",
+        "meterStates": {
+          "chat": {
+            "allowed": true,
+            "limitReached": false
+          }
+        },
+        "orgId": "00000000-0000-4000-8000-000000000004",
+        "orgName": "org",
+        "credentialId": 4
+      }
+    },
+    {
+      "provider": "anthropic",
+      "fetchedAt": 1796822275261,
+      "limits": [
+        {
+          "id": "anthropic:7d",
+          "label": "Claude 7 Day",
+          "scope": {
+            "provider": "anthropic",
+            "windowId": "7d",
+            "shared": true
+          },
+          "window": {
+            "id": "7d",
+            "label": "7 Day",
+            "durationMs": 604800000,
+            "resetsAt": 1797336000000
+          },
+          "amount": {
+            "used": 15,
+            "limit": 100,
+            "remaining": 85,
+            "usedFraction": 0.15,
+            "remainingFraction": 0.85,
+            "unit": "percent"
+          },
+          "status": "ok"
+        },
+        {
+          "id": "anthropic:7d:fable",
+          "label": "Claude 7 Day (Fable)",
+          "scope": {
+            "provider": "anthropic",
+            "windowId": "7d",
+            "tier": "fable"
+          },
+          "window": {
+            "id": "7d",
+            "label": "7 Day",
+            "durationMs": 604800000,
+            "resetsAt": 1797336000000
+          },
+          "amount": {
+            "used": 14.000000000000002,
+            "limit": 100,
+            "remaining": 86,
+            "usedFraction": 0.14,
+            "remainingFraction": 0.86,
+            "unit": "percent"
+          },
+          "status": "ok"
+        }
+      ],
+      "metadata": {
+        "accountId": "00000000-0000-4000-8000-000000000005",
+        "email": "user1@example.com",
+        "orgId": "00000000-0000-4000-8000-000000000006",
+        "orgName": "org",
+        "endpoint": "https://api.anthropic.com/api/oauth/usage",
+        "inactiveSharedGates": [
+          "5h"
+        ],
+        "subscriptionPlan": "Max 20x",
+        "fastMode": false,
+        "headersUpdatedAt": 1796822275261,
+        "credentialId": 9
+      },
+      "resetCredits": {
+        "availableCount": 2,
+        "redeemableCount": 1,
+        "nextCreditId": "full-reset-2611",
+        "eligible": true,
+        "credits": [
+          {
+            "id": "full-reset-2611",
+            "title": "One full limit reset (November 2026)",
+            "program": "cedar_ember",
+            "remainingCount": 1,
+            "usable": true,
+            "requiresLimit": false,
+            "clears": [
+              "anthropic:7d",
+              "anthropic:7d:fable"
+            ],
+            "blocking": [],
+            "usedFractions": {
+              "anthropic:7d": 0.16,
+              "anthropic:7d:fable": 0.15
+            },
+            "grantedAt": "2026-11-10T21:30:00.000Z",
+            "expiresAt": "2026-12-10T22:00:00.000Z",
+            "status": "available"
+          },
+          {
+            "id": "launch-2610-fable",
+            "title": "New model launch: one Fable reset for Max, Team Premium and Enterprise Premium",
+            "program": "cedar_ember",
+            "remainingCount": 1,
+            "usable": false,
+            "requiresLimit": false,
+            "clears": [
+              "anthropic:7d:fable"
+            ],
+            "blocking": [],
+            "usedFractions": {
+              "anthropic:7d:fable": 0.15,
+              "anthropic:7d": 0.16
+            },
+            "grantedAt": "2026-11-09T18:00:00.000Z",
+            "expiresAt": "2027-03-09T07:59:00.000Z",
+            "status": "unavailable"
+          }
+        ]
+      }
+    }
+  ],
+  "accountsWithoutUsage": [],
+  "disabledCredentials": [
+    {
+      "id": 3,
+      "provider": "xai-oauth",
+      "type": "oauth",
+      "cause": "oauth refresh failed: OAuthError: xai-oauth token refresh failed: 400 {\"error\":\"invalid_grant\",\"error_description\":\"Invalid or unknown refresh token\"}",
+      "email": "user1@example.com",
+      "accountId": "00000000-0000-4000-8000-000000000007",
+      "disabledAtMs": 1789993204000
+    },
+    {
+      "id": 8,
+      "provider": "anthropic",
+      "type": "oauth",
+      "cause": "oauth refresh failed: OAuthError: anthropic token refresh failed: 400 {\"error\": \"invalid_grant\", \"error_description\": \"Refresh token expired\"}",
+      "email": "user3@example.com",
+      "accountId": "00000000-0000-4000-8000-000000000008",
+      "orgId": "00000000-0000-4000-8000-000000000009",
+      "orgName": "org",
+      "disabledAtMs": 1795761044000
+    }
+  ],
+  "capacity": {
+    "openai-codex": [
+      {
+        "window": "5h",
+        "durationMs": 18000000,
+        "meter": "chat",
+        "accounts": 2,
+        "usedAccounts": 0.04,
+        "remainingAccounts": 1.96
+      },
+      {
+        "window": "7d",
+        "durationMs": 604800000,
+        "meter": "chat",
+        "accounts": 2,
+        "usedAccounts": 0.39,
+        "remainingAccounts": 1.6099999999999999
+      }
+    ],
+    "anthropic": [
+      {
+        "window": "7d",
+        "durationMs": 604800000,
+        "accounts": 1,
+        "usedAccounts": 0.15,
+        "remainingAccounts": 0.85
+      },
+      {
+        "window": "7d",
+        "durationMs": 604800000,
+        "meter": "fable",
+        "accounts": 1,
+        "usedAccounts": 0.14,
+        "remainingAccounts": 0.86
+      }
+    ]
+  }
+}
