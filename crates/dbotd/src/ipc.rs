@@ -38,6 +38,10 @@ pub enum Req {
     Tail {
         session: SessionId,
     },
+    /// Bring the session's terminal to the front in its host app (Orca only).
+    Open {
+        session: SessionId,
+    },
 }
 
 pub enum Reply {
@@ -154,5 +158,11 @@ mod tests {
             assert_eq!(b64_decode(&s).unwrap(), raw);
         }
         assert!(b64_decode("@@").is_none());
+    }
+
+    #[test]
+    fn open_parses() {
+        let r: Req = serde_json::from_str(r#"{"op":"open","session":3}"#).unwrap();
+        assert!(matches!(r, Req::Open { session } if session.0 == 3));
     }
 }

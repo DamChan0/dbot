@@ -562,6 +562,13 @@ impl Actor {
                 ipc::b64_encode(&raw, &mut b64);
                 Ok(json!({ "ok": true, "bytes": b64 }).to_string())
             }
+            Req::Open { session } => {
+                self.backend
+                    .open(session)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(ok())
+            }
         }
     }
 }

@@ -3,18 +3,33 @@
 # writes result.json like a real worker would, then exits.
 #   DBOT_FAKE_DELAY     seconds before reporting (default 1)
 #   DBOT_FAKE_QA_FAILS  qa_verify fails slice 0 while DBOT_ROUND < this (default 1)
+#   DBOT_FAKE_SLICES    slices the planner reports (default 2; files a.txt, b.txt, f2.txt, ...)
 set -eu
 dir=${DBOT_TASK_DIR:?}
 round=${DBOT_ROUND:-0}
 echo "fake $DBOT_ROLE task ${DBOT_TASK:-?} round $round slice ${DBOT_SLICE:-}"
 sleep "${DBOT_FAKE_DELAY:-1}"
 
+# Slice i writes a.txt, b.txt, f2.txt, ...
+file_of() {
+    case $1 in 0) echo a.txt ;; 1) echo b.txt ;; *) echo "f$1.txt" ;; esac
+}
+n=${DBOT_FAKE_SLICES:-2}
+
 case $DBOT_ROLE in
 planner)
-    json='{"status":"done","summary":"two files","slices":[{"name":"a","files":["a.txt"]},{"name":"b","files":["b.txt"]}]}'
+    json='{"status":"done","summary":"'$n' slices","slices":['
+    i=0
+    while [ "$i" -lt "$n" ]; do
+        [ "$i" -gt 0 ] && json="$json,"
+        f=$(file_of "$i")
+        json="$json{\"name\":\"${f%.txt}\",\"files\":[\"$f\"]}"
+        i=$((i + 1))
+    done
+    json="$json]}"
     ;;
 impl)
-    case ${DBOT_SLICE:-0} in 0) f=a.txt ;; *) f=b.txt ;; esac
+    f=$(file_of "${DBOT_SLICE:-0}")
     echo "round $round" >> "$f"
     json="{\"status\":\"done\",\"summary\":\"wrote $f\",\"files_changed\":[\"$f\"]}"
     ;;

@@ -143,6 +143,13 @@ impl OrcaBackend {
         self.handles[s.0 as usize] = None;
         Ok(())
     }
+
+    pub async fn open(&self, s: SessionId) -> io::Result<()> {
+        let h = self.handle(s)?;
+        orca(&["terminal", "switch", "--terminal", h], None)
+            .await
+            .map(drop)
+    }
 }
 
 #[cfg(test)]

@@ -84,6 +84,14 @@ impl Backend {
         }
     }
 
+    /// Shows the session's terminal in its host app; only Orca has one.
+    pub async fn open(&self, s: SessionId) -> io::Result<()> {
+        match self {
+            Backend::Pty(_) => Err(io::Error::other("not an Orca terminal")),
+            Backend::Orca(b) => b.open(s).await,
+        }
+    }
+
     /// Records worker output into the session's ring (PTY only).
     pub fn output(&mut self, s: SessionId, bytes: &[u8]) {
         if let Backend::Pty(b) = self {
