@@ -45,7 +45,7 @@
     border-radius: var(--radius-sm);
     background: var(--surface-3);
     border: 1px solid var(--border-strong);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 10px 30px var(--shade);
     font-size: 13px;
   }
   .toast i {

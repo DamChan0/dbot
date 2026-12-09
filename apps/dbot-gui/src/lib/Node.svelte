@@ -1,25 +1,16 @@
 <script>
-  import { store, ROLE_LABEL } from './state.svelte.js';
+  import { store, ROLE_LABEL, STATUS_LABEL } from './state.svelte.js';
   import { inView } from './inView.js';
 
   let { task, slice = null, replaced = false, x, y } = $props();
   const typing = $derived(task.session != null && store.typing[task.session]);
   const selected = $derived(store.session === task.id);
-  const STATUS = {
-    queued: 'Queued',
-    running: 'Running',
-    done: 'Done',
-    failed: 'Failed',
-    blocked: 'Blocked',
-    stalled: 'Stalled',
-    retried: 'Retried',
-  };
   const JOB = {
-    planner: 'Draft the plan',
-    recon: 'Map the codebase',
-    qa_verify: 'Run the checks',
-    qa_review: 'Review the diff',
-    qa_ui: 'Check the UI',
+    planner: '계획 세우기',
+    recon: '코드 파악',
+    qa_verify: '테스트 실행',
+    qa_review: '변경 검토',
+    qa_ui: 'UI 확인',
   };
 </script>
 
@@ -30,7 +21,7 @@
   class:asking={!!task.ask}
   style="transform: translate({x}px, {y}px)"
   onclick={() => (store.session = task.id)}
-  aria-label="{ROLE_LABEL[task.role]}{slice ? ` · ${slice.name}` : ''}, {replaced ? 'rejected' : task.status}"
+  aria-label="{ROLE_LABEL[task.role]}{slice ? ` · ${slice.name}` : ''}, {replaced ? '반려됨' : STATUS_LABEL[task.status]}"
   use:inView
 >
   <span class="inner">
@@ -53,14 +44,14 @@
         {/if}
       </span>
     </span>
-    <span class="name">{slice ? slice.name : (JOB[task.role] ?? `task ${task.id & 0xffff}`)}</span>
+    <span class="name">{slice ? slice.name : (JOB[task.role] ?? `작업 ${task.id & 0xffff}`)}</span>
     <span class="foot">
       {#if task.ask}
-        <span class="ask">Question</span>
+        <span class="ask">질문</span>
       {:else if typing}
-        <span class="typing" aria-label="writing"><i></i></span>
+        <span class="typing" aria-label="작성 중"><i></i></span>
       {:else}
-        <span class="status">{replaced ? 'Rejected' : STATUS[task.status]}</span>
+        <span class="status">{replaced ? '반려됨' : STATUS_LABEL[task.status]}</span>
       {/if}
       {#if task.session != null}<span class="sess">s{task.session}</span>{/if}
     </span>
@@ -92,7 +83,7 @@
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    padding: 10px 12px;
+    padding: var(--s3);
     border-radius: var(--radius);
     background: var(--surface-2);
     border: 1px solid var(--border);
@@ -113,7 +104,7 @@
     opacity: 0.6;
   }
   .node.running .inner {
-    border-color: rgba(124, 156, 255, 0.55);
+    border-color: var(--accent-line);
   }
   /* Pulse: an outline that grows and fades in a short 2-step burst, then rests; the steps sit
      on the shared 0.4s grid (align.js), so they cost no extra repaints (G3). */
@@ -145,11 +136,11 @@
   }
   .node.failed .inner,
   .node.blocked .inner {
-    border-color: rgba(240, 106, 106, 0.45);
+    border-color: var(--danger-line);
   }
   .node.stalled .inner,
   .node.asking .inner {
-    border-color: rgba(245, 183, 79, 0.55);
+    border-color: var(--warning-line);
   }
   .top {
     display: flex;
@@ -159,8 +150,6 @@
   .role {
     font-size: 11px;
     font-weight: 650;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
     color: var(--muted);
   }
   .name {
@@ -215,7 +204,7 @@
     stroke-linejoin: round;
   }
   .check circle {
-    fill: rgba(62, 207, 142, 0.16);
+    fill: var(--success-tint);
     stroke: none;
     transform-origin: center;
     animation: grow 380ms var(--ease) backwards;
@@ -246,7 +235,7 @@
     }
   }
   .x circle {
-    fill: rgba(240, 106, 106, 0.16);
+    fill: var(--danger-tint);
     stroke: none;
   }
   .x path {
@@ -263,7 +252,7 @@
     width: 14px;
     height: 14px;
     border-radius: 50%;
-    border: 2px solid rgba(124, 156, 255, 0.25);
+    border: 2px solid var(--accent-soft);
     border-top-color: var(--accent);
     /* Stepped on the shared 0.4s grid (see align.js): 2.5 repaints a second (G3). */
     animation: spin 3.2s steps(8) infinite;
@@ -285,7 +274,7 @@
     display: inline-block;
     width: 21px;
     height: 5px;
-    background: radial-gradient(circle at 2.5px 2.5px, rgba(124, 156, 255, 0.35) 2.5px, transparent 3px) 0 0 / 8px 5px
+    background: radial-gradient(circle at 2.5px 2.5px, var(--accent-soft) 2.5px, transparent 3px) 0 0 / 8px 5px
       repeat-x;
   }
   .typing i {

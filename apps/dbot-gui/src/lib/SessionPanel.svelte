@@ -1,7 +1,7 @@
 <script>
   import { invoke } from '@tauri-apps/api/core';
   import { fly } from 'svelte/transition';
-  import { store, ROLE_LABEL, decodeB64, plainTail, isFinished, narrow, reducedMotion, shortId } from './state.svelte.js';
+  import { store, ROLE_LABEL, STATUS_LABEL, decodeB64, plainTail, isFinished, narrow, reducedMotion, shortId } from './state.svelte.js';
 
   let { taskId } = $props();
   const task = $derived(store.task(taskId));
@@ -58,13 +58,13 @@
   async function send() {
     const text = answer.trim();
     if (!text) return;
-    if (await store.act({ op: 'answer', task: taskId, text }, 'Answer sent')) answer = '';
+    if (await store.act({ op: 'answer', task: taskId, text }, '답변을 보냈어요')) answer = '';
   }
 
   const TABS = [
-    ['output', 'Output'],
-    ['prompt', 'Prompt'],
-    ['result', 'Result'],
+    ['output', '출력'],
+    ['prompt', '프롬프트'],
+    ['result', '결과'],
   ];
   const close = () => (store.session = null);
 
@@ -93,31 +93,31 @@
         <div class="label mission" title={mission?.title}>{mission?.title}</div>
         <h2>
           {ROLE_LABEL[task.role]}
-          {#if task.slice != null}<span class="slice">{mission?.slices[task.slice]?.name ?? `slice ${task.slice}`}</span>{/if}
+          {#if task.slice != null}<span class="slice">{mission?.slices[task.slice]?.name ?? `슬라이스 ${task.slice}`}</span>{/if}
         </h2>
         <div class="meta">
-          <span class="pill {task.status}">{task.status}</span>
-          <span>task #{shortId(task.id)}</span>
-          {#if task.session != null}<span>session {task.session}</span>{/if}
+          <span class="pill {task.status}">{STATUS_LABEL[task.status]}</span>
+          <span>작업 #{shortId(task.id)}</span>
+          {#if task.session != null}<span>세션 {task.session}</span>{/if}
           {#if task.backend}<span>{task.backend}</span>{/if}
-          <span>round {task.round}</span>
+          <span>라운드 {task.round}</span>
         </div>
       </div>
-      <button class="close" onclick={close} aria-label="Close">
+      <button class="close" onclick={close} aria-label="닫기">
         <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
       </button>
     </header>
 
     {#if task.ask}
       <div class="ask">
-        <div class="label">Worker asks</div>
+        <div class="label">워커의 질문</div>
         <p>{task.ask}</p>
-        <textarea bind:value={answer} rows="3" placeholder="Your answer is typed into the worker's session"></textarea>
-        <button class="btn primary" onclick={send} disabled={!answer.trim()}>Send answer</button>
+        <textarea bind:value={answer} rows="3" placeholder="답변은 워커의 터미널에 그대로 입력돼요"></textarea>
+        <button class="btn primary" onclick={send} disabled={!answer.trim()}>답변 보내기</button>
       </div>
     {/if}
 
-    <div class="tabs" role="tablist" aria-label="Session views">
+    <div class="tabs" role="tablist" aria-label="세션 보기">
       {#each TABS as [id, label] (id)}
         <button role="tab" aria-selected={tab === id} tabindex={tab === id ? 0 : -1} class:on={tab === id} onclick={() => (tab = id)} onkeydown={roving}>{label}</button>
       {/each}
@@ -126,18 +126,18 @@
     <div class="body">
       {#if tab === 'output'}
         {#if task.backend === 'orca'}
-          <p class="note">This worker runs in an Orca terminal tab; its output is there.</p>
+          <p class="note">이 워커는 Orca 터미널 탭에서 실행 중이라 출력은 그쪽에 있어요.</p>
           {#if task.session != null}
             <button class="btn open" onclick={() => store.act({ op: 'open', session: task.session })}>Orca에서 열기</button>
           {/if}
         {:else if task.session == null}
-          <p class="note">Not started yet.</p>
+          <p class="note">아직 시작하지 않았어요.</p>
         {:else if output == null}
-          <div class="skeleton" aria-label="Loading output">
+          <div class="skeleton" aria-label="출력 불러오는 중">
             {#each [92, 74, 86, 58, 80, 66, 90, 40] as w, i (i)}<span style="width:{w}%"></span>{/each}
           </div>
         {:else if output === ''}
-          <p class="note">{finished ? 'The worker has ended and its output was not kept. See the Result tab.' : 'No output yet.'}</p>
+          <p class="note">{finished ? '워커가 끝났고 출력은 남아 있지 않아요. 결과 탭을 확인해 주세요.' : '아직 출력이 없어요.'}</p>
         {:else}
           <pre class="term" bind:this={outEl}>{output}</pre>
         {/if}
@@ -150,7 +150,7 @@
       {:else if task.result}
         <pre class="term json">{@html highlight(JSON.stringify(task.result, null, 2))}</pre>
       {:else}
-        <p class="note">No result.json yet.</p>
+        <p class="note">아직 result.json이 없어요.</p>
       {/if}
     </div>
   </aside>
@@ -174,7 +174,7 @@
     bottom: 0;
     z-index: 10;
     width: min(440px, 92vw);
-    box-shadow: -18px 0 40px rgba(0, 0, 0, 0.45);
+    box-shadow: -18px 0 40px var(--shade);
   }
   .btn.open {
     margin-top: var(--s3);
@@ -223,20 +223,20 @@
   }
   .pill.running {
     color: var(--accent);
-    background: rgba(124, 156, 255, 0.14);
+    background: var(--accent-tint);
   }
   .pill.done {
     color: var(--success);
-    background: rgba(62, 207, 142, 0.14);
+    background: var(--success-tint);
   }
   .pill.failed,
   .pill.blocked {
     color: var(--danger);
-    background: rgba(240, 106, 106, 0.14);
+    background: var(--danger-tint);
   }
   .pill.stalled {
     color: var(--warning);
-    background: rgba(245, 183, 79, 0.14);
+    background: var(--warning-tint);
   }
   .close {
     width: 30px;
@@ -261,8 +261,8 @@
     margin: 0 var(--s5) var(--s4);
     padding: var(--s4);
     border-radius: var(--radius);
-    border: 1px solid rgba(245, 183, 79, 0.35);
-    background: rgba(245, 183, 79, 0.06);
+    border: 1px solid var(--warning-line);
+    background: var(--warning-wash);
     display: grid;
     gap: var(--s2);
   }
@@ -325,7 +325,7 @@
     font-family: var(--mono);
     font-size: 11.5px;
     line-height: 1.55;
-    color: #c9cfdb;
+    color: var(--term);
     white-space: pre-wrap;
     word-break: break-word;
   }
@@ -336,7 +336,7 @@
     color: var(--accent);
   }
   .json :global(.s) {
-    color: #a5d6a7;
+    color: var(--json);
   }
   .json :global(.l) {
     color: var(--warning);
@@ -350,7 +350,7 @@
   /* Skeleton lines with a moving shimmer (translateX only). */
   .skeleton {
     display: grid;
-    gap: 10px;
+    gap: var(--s3);
     padding: var(--s3) 0;
   }
   .skeleton span {
@@ -364,7 +364,7 @@
     content: '';
     position: absolute;
     inset: 0;
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.07), transparent);
+    background: linear-gradient(90deg, transparent, var(--shimmer), transparent);
     transform: translateX(-100%);
     animation: shimmer 1.3s ease-in-out infinite;
   }

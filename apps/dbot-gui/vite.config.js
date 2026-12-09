@@ -5,5 +5,6 @@ export default defineConfig({
   plugins: [svelte()],
   clearScreen: false,
   server: { port: 5173, strictPort: true },
-  build: { target: 'safari15', outDir: 'dist' },
+  // Unminified CSS keeps the Hallmark stamp comment on its first line.
+  build: { target: 'safari15', outDir: 'dist', cssMinify: false },
 });

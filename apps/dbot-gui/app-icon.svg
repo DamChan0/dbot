@@ -1,13 +1,72 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Dbot: damchan0's purple tiger dev bot. "D0" forehead mark, </> visor. -->
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#8aa6ff"/>
-      <stop offset="1" stop-color="#5b6cf0"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2b1458"/>
+      <stop offset="1" stop-color="#120a24"/>
     </linearGradient>
+    <linearGradient id="fur" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b794ff"/>
+      <stop offset="1" stop-color="#7c3aed"/>
+    </linearGradient>
+    <clipPath id="head">
+      <rect x="222" y="320" width="580" height="510" rx="200"/>
+    </clipPath>
   </defs>
-  <rect x="64" y="64" width="896" height="896" rx="208" fill="#11141b"/>
-  <circle cx="300" cy="512" r="84" fill="url(#g)"/>
-  <circle cx="724" cy="330" r="72" fill="#3ecf8e"/>
-  <circle cx="724" cy="694" r="72" fill="#3ecf8e"/>
-  <path d="M370 470 C 500 400, 560 340, 652 330 M370 554 C 500 624, 560 684, 652 694" stroke="#8aa6ff" stroke-width="40" fill="none" stroke-linecap="round"/>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#bg)"/>
+
+  <!-- antenna -->
+  <circle cx="512" cy="188" r="64" fill="#fbbf24" opacity="0.18"/>
+  <path d="M512 330V214" stroke="#c4b5fd" stroke-width="22" stroke-linecap="round"/>
+  <circle cx="512" cy="188" r="34" fill="#fbbf24"/>
+
+  <!-- round tiger ears -->
+  <circle cx="318" cy="352" r="86" fill="#9f75ff"/>
+  <circle cx="706" cy="352" r="86" fill="#9f75ff"/>
+  <circle cx="318" cy="352" r="46" fill="#3b0f75"/>
+  <circle cx="706" cy="352" r="46" fill="#3b0f75"/>
+
+  <!-- head with tiger stripes -->
+  <rect x="222" y="320" width="580" height="510" rx="200" fill="url(#fur)"/>
+  <g clip-path="url(#head)" fill="#3b0f75">
+    <path d="M190 470Q280 488 330 520Q270 530 190 520Z"/>
+    <path d="M190 560Q290 574 328 600Q270 612 190 610Z"/>
+    <path d="M190 650Q276 660 312 684Q262 696 190 698Z"/>
+    <path d="M834 470Q744 488 694 520Q754 530 834 520Z"/>
+    <path d="M834 560Q734 574 696 600Q754 612 834 610Z"/>
+    <path d="M834 650Q748 660 712 684Q762 696 834 698Z"/>
+    <path d="M362 310Q378 380 410 412Q416 360 404 310Z"/>
+    <path d="M662 310Q646 380 614 412Q608 360 620 310Z"/>
+  </g>
+
+  <!-- forehead mark: D0 (slashed zero) -->
+  <g stroke="#3b0f75" stroke-width="24" fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M434 370h22a46 46 0 0 1 0 92h-22Z"/>
+    <ellipse cx="570" cy="416" rx="32" ry="46"/>
+    <path d="M588 384L552 448"/>
+  </g>
+
+  <!-- visor with </> eyes -->
+  <rect x="292" y="490" width="440" height="180" rx="90" fill="#120a24" stroke="#2e1065" stroke-width="10"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#fbbf24" stroke-width="64" opacity="0.2">
+      <path d="M420 538L370 580L420 622"/>
+      <path d="M604 538L654 580L604 622"/>
+    </g>
+    <g stroke="#fbbf24" stroke-width="30">
+      <path d="M420 538L370 580L420 622"/>
+      <path d="M604 538L654 580L604 622"/>
+    </g>
+    <path d="M538 542L486 618" stroke="#5eead4" stroke-width="24"/>
+  </g>
+
+  <!-- white tiger muzzle -->
+  <ellipse cx="452" cy="752" rx="86" ry="62" fill="#f5f3ff"/>
+  <ellipse cx="572" cy="752" rx="86" ry="62" fill="#f5f3ff"/>
+  <path d="M478 694h68q0 30-34 46q-34-16-34-46Z" fill="#f0abfc"/>
+  <path d="M512 740v20M512 760q-30 24-56 4M512 760q30 24 56 4" stroke="#3b0f75" stroke-width="14" fill="none" stroke-linecap="round"/>
+  <g fill="#3b0f75">
+    <circle cx="436" cy="736" r="7"/><circle cx="410" cy="760" r="7"/><circle cx="442" cy="776" r="7"/>
+    <circle cx="588" cy="736" r="7"/><circle cx="614" cy="760" r="7"/><circle cx="582" cy="776" r="7"/>
+  </g>
 </svg>

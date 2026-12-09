@@ -80,7 +80,7 @@
   }
   li.done .node {
     border-color: transparent;
-    background: rgba(62, 207, 142, 0.16);
+    background: var(--success-tint);
   }
   li.done {
     color: var(--muted);
@@ -137,9 +137,9 @@
   em {
     font-style: normal;
     margin-left: 4px;
-    padding: 0 5px;
+    padding: 0 var(--s1);
     border-radius: 6px;
-    background: rgba(124, 156, 255, 0.16);
+    background: var(--accent-tint);
     color: var(--accent);
     font-size: 10px;
   }

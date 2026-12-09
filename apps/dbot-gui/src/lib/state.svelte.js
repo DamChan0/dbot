@@ -5,17 +5,17 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { MediaQuery } from 'svelte/reactivity';
 
-/** Window too narrow for a side-by-side session panel: it becomes an overlay drawer. */
-export const narrow = new MediaQuery('max-width: 1439px');
+/** The session panel is always an overlay drawer: chat and graph already share the row. */
+export const narrow = { current: true };
 export const reducedMotion = new MediaQuery('prefers-reduced-motion: reduce');
 
 /** Short per-mission task number (ids pack `mission << 16 | n`). */
 export const shortId = (id) => id & 0xffff;
 
-/** "Impl · a" / "Verify" / "Planner": how a task is named for people. */
+/** "구현 a" / "테스트" / "계획": how a task is named for people. */
 export function taskLabel(m, t) {
   const slice = t.slice != null ? m?.slices?.[t.slice]?.name : null;
-  return slice ? `${ROLE_LABEL[t.role]} · ${slice}` : ROLE_LABEL[t.role];
+  return slice ? `${ROLE_LABEL[t.role]} ${slice}` : ROLE_LABEL[t.role];
 }
 
 /** A planner whose plan was rejected: a later planner replaced it. */
@@ -23,21 +23,30 @@ export const superseded = (m, t) => t.role === 'planner' && m.tasks.findLast((x)
 
 export const PHASES = ['plan', 'plan_review', 'recon', 'impl', 'qa', 'done'];
 export const PHASE_LABEL = {
-  plan: 'Plan',
-  plan_review: 'Review',
-  recon: 'Recon',
-  impl: 'Impl',
-  qa: 'QA',
-  done: 'Done',
-  blocked: 'Blocked',
+  plan: '계획',
+  plan_review: '승인',
+  recon: '조사',
+  impl: '구현',
+  qa: '검증',
+  done: '완료',
+  blocked: '막힘',
 };
 export const ROLE_LABEL = {
-  planner: 'Planner',
-  recon: 'Recon',
-  impl: 'Impl',
-  qa_verify: 'Verify',
-  qa_review: 'Review',
-  qa_ui: 'UI check',
+  planner: '계획',
+  recon: '조사',
+  impl: '구현',
+  qa_verify: '테스트',
+  qa_review: '리뷰',
+  qa_ui: 'UI 확인',
+};
+export const STATUS_LABEL = {
+  queued: '대기',
+  running: '실행 중',
+  done: '완료',
+  failed: '실패',
+  blocked: '막힘',
+  stalled: '멈춤',
+  retried: '재시도됨',
 };
 const ROLE_PHASE = {
   planner: 'plan',
@@ -53,6 +62,7 @@ export const isFinished = (status) => FINISHED.has(status);
 
 /** How long after its last output a session still shows the typing indicator. */
 const TYPING_MS = 2500;
+const CHAT_CAP = 200;
 
 class Store {
   connected = $state(false);
@@ -67,6 +77,15 @@ class Store {
   lastSync = 0;
   /** Mission id that just reached Done (drives the confetti). */
   celebrate = $state(null);
+  workspaces = $state([]);
+  ws = $state(null); // focused workspace id
+  /** workspace id → last CHAT_CAP chat lines (history is read on demand, never kept whole). */
+  chats = $state({});
+  usage = $state(null);
+  usageBusy = false;
+  engine = $state({ state: 'idle' });
+  /** Fake-worker mode for an engine this app starts (kept across runs). */
+  fake = $state(localStorage.getItem('dbot.fake') === '1');
   #toastId = 0;
   #typingTimers = new Map();
 
@@ -98,26 +117,53 @@ class Store {
     }, 3800);
   }
 
-  async act(req, okText) {
+  /** `quiet`: no toast on failure (background loads). */
+  async act(req, okText, quiet = false) {
     try {
       const r = await invoke('request', { req });
       if (okText) this.toast(okText, 'success');
       return r;
     } catch (e) {
       const msg = String(e);
+      if (quiet) return null;
       // The socket is gone: say what to do instead of showing the OS error.
-      this.toast(/^dbotd: /.test(msg) ? "Can't reach dbotd. Start it with `dbot daemon`, then retry." : msg, 'error');
+      this.toast(/^dbotd: /.test(msg) ? '엔진에 연결할 수 없습니다. 왼쪽 아래 상태에서 다시 시작해 주세요.' : msg, 'error');
       return null;
     }
+  }
+
+  workspace(id) {
+    return this.workspaces.find((w) => w.id === id);
+  }
+
+  /** Missions of the focused workspace, newest last. */
+  get wsMissions() {
+    return this.missions.filter((m) => m.workspace === this.ws);
+  }
+
+  /** Focuses a workspace: its chat, and its newest open mission in the flow pane. */
+  selectWs(id) {
+    this.ws = id;
+    this.session = null;
+    if (id == null) {
+      this.selected = null;
+      return;
+    }
+    const ms = this.wsMissions;
+    const open = ms.findLast((m) => !['done', 'blocked'].includes(m.phase));
+    this.select((open ?? ms.at(-1))?.id ?? null);
+    if (!this.chats[id]) this.loadChat(id);
   }
 
   #snapshot(s) {
     this.backend = s.backend;
     this.missions = s.missions;
-    if (this.selected == null || !this.mission(this.selected)) {
-      const live = s.missions.findLast((m) => !['done', 'blocked'].includes(m.phase));
-      this.select((live ?? s.missions.at(-1))?.id ?? null);
-    }
+    this.workspaces = s.workspaces ?? [];
+    if (this.ws == null || !this.workspace(this.ws)) this.selectWs(this.workspaces[0]?.id ?? null);
+    else if (this.selected == null || !this.mission(this.selected)) this.selectWs(this.ws);
+    // History is read on demand: reload what we show after a reconnect, drop the rest.
+    for (const id of Object.keys(this.chats)) if (!this.workspaces.some((w) => String(w.id) === id)) delete this.chats[id];
+    if (this.ws != null) this.loadChat(this.ws);
   }
 
   #activity(session) {
@@ -143,12 +189,13 @@ class Store {
         cancelled: false,
         slices: [],
         ui_change: false,
+        workspace: ev.workspace ?? null,
         tasks: [],
       });
-      if (this.selected == null || this.mission(this.selected)?.phase === 'done') {
+      if (ev.workspace != null && ev.workspace === this.ws && (this.selected == null || this.mission(this.selected)?.phase === 'done')) {
         this.select(ev.id);
       }
-      this.toast(`Mission ${ev.id} created`);
+      this.toast(`미션 ${ev.id}을 시작했어요`);
       return;
     }
     const m = this.mission(mid);
@@ -160,12 +207,12 @@ class Store {
         m.round = ev.round;
         if (env.slices) m.slices = env.slices;
         if (env.ui_change != null) m.ui_change = env.ui_change;
-        if (ev.phase === 'plan_review') this.toast(`Mission ${mid}: plan ready for review`, 'warning');
+        if (ev.phase === 'plan_review') this.toast(`미션 ${mid}: 계획 승인을 기다려요`, 'warning');
         if (ev.phase === 'done') {
           this.celebrate = mid;
-          this.toast(`Mission ${mid} done`, 'success');
+          this.toast(`미션 ${mid}을 마쳤어요`, 'success');
         }
-        if (ev.phase === 'blocked') this.toast(`Mission ${mid} blocked`, 'error');
+        if (ev.phase === 'blocked') this.toast(`미션 ${mid}이 막혔어요`, 'error');
         break;
       case 'TaskQueued':
         m.tasks.push({
@@ -199,7 +246,7 @@ class Store {
       case 'AskRaised':
         if (!t) break;
         t.ask = ev.question;
-        this.toast(`${taskLabel(m, t)} asks a question`, 'warning');
+        this.toast(`${taskLabel(m, t)}가 질문을 보냈어요`, 'warning');
         break;
       case 'Answered':
         if (t) delete t.ask;
@@ -224,13 +271,107 @@ class Store {
     if (v.missions) this.#snapshot(v);
     else if (v.activity != null) this.#activity(v.activity);
     else if (v.event) this.#event(v.mission, v.event, v);
+    else if (v.t) this.#wsEvent(v);
+  }
+
+  /** Workspace, chat and lead events (top-level lines, no mission envelope). */
+  #wsEvent(v) {
+    switch (v.t) {
+      case 'WorkspaceChanged': {
+        const i = this.workspaces.findIndex((w) => w.id === v.workspace.id);
+        if (i >= 0) this.workspaces[i] = v.workspace;
+        else this.workspaces.push(v.workspace);
+        if (this.ws == null) this.selectWs(v.workspace.id);
+        break;
+      }
+      case 'WorkspaceDeleted':
+        this.workspaces = this.workspaces.filter((w) => w.id !== v.id);
+        delete this.chats[v.id];
+        if (this.ws === v.id) this.selectWs(this.workspaces[0]?.id ?? null);
+        break;
+      case 'Chat':
+        this.#pushChat(v.workspace, v.msg);
+        break;
+      case 'LeadBusy': {
+        const w = this.workspace(v.workspace);
+        if (w) {
+          w.busy = v.busy;
+          w.queued = v.queued;
+        }
+        break;
+      }
+    }
+  }
+
+  #pushChat(id, msg) {
+    const list = (this.chats[id] ??= []);
+    if (msg.role === 'user') {
+      // The engine echoes our own message: replace the optimistic copy instead of doubling it.
+      const i = list.findIndex((x) => x.pending && x.text === msg.text);
+      if (i >= 0) list.splice(i, 1);
+    }
+    list.push(msg);
+    if (list.length > CHAT_CAP) list.splice(0, list.length - CHAT_CAP);
+  }
+
+  async loadChat(id) {
+    const r = await this.act({ op: 'chat_history', workspace: id, limit: CHAT_CAP }, null, true);
+    if (r && this.workspace(id)) this.chats[id] = r.messages.slice(-CHAT_CAP);
+  }
+
+  async send(text) {
+    const id = this.ws;
+    const t = text.trim();
+    if (id == null || !t) return false;
+    // Show it before the reply: the engine's Chat echo can overtake the reply and swaps this copy out.
+    const ts = Date.now();
+    (this.chats[id] ??= []).push({ ts, role: 'user', text: t, pending: true });
+    const r = await this.act({ op: 'chat', workspace: id, text: t });
+    if (!r) this.chats[id] = this.chats[id].filter((x) => !(x.pending && x.ts === ts));
+    return !!r;
+  }
+
+  async loadUsage(refresh = false) {
+    if (!this.connected || this.usageBusy) return;
+    this.usageBusy = true;
+    const r = await this.act({ op: 'usage', refresh }, null, true);
+    this.usageBusy = false;
+    this.usage = r ? { items: r.items ?? [], at: r.fetched_at ?? Date.now() } : { error: true, items: [], at: Date.now() };
+  }
+
+  async startEngine(fake) {
+    this.engine = { state: 'starting' };
+    try {
+      await invoke('engine_ensure', { fake });
+      this.engine = { state: 'ok' };
+    } catch (e) {
+      this.engine = { state: 'failed', error: String(e) };
+    }
+  }
+
+  async restartEngine(fake) {
+    this.engine = { state: 'starting' };
+    try {
+      await invoke('engine_restart', { fake });
+      this.engine = { state: 'ok' };
+    } catch (e) {
+      this.engine = { state: 'failed', error: String(e) };
+    }
   }
 
   async start() {
-    await listen('dbot:connected', () => (this.connected = true));
+    await listen('dbot:connected', () => {
+      this.connected = true;
+      this.loadUsage();
+    });
     await listen('dbot:disconnected', () => (this.connected = false));
     await listen('dbot:line', (e) => this.apply(e.payload));
     await invoke('start');
+    // Usage is refreshed every 120 s, and only while someone can see the window.
+    setInterval(() => {
+      if (document.visibilityState === 'visible' && !document.documentElement.classList.contains('paused')) this.loadUsage();
+    }, 120_000);
+    await this.startEngine(this.fake);
   }
 }
 

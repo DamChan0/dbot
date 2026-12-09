@@ -40,27 +40,26 @@
 <section class="detail">
   <header class="head">
     <div class="title">
-      <div class="label">Mission #{m.id}</div>
+      <div class="label">미션 #{m.id}</div>
       <h1 title={m.title}>{m.title}</h1>
       <div class="sub">
         <span class="mono">{m.cwd}</span>
-        <span class="sep"></span>
-        <span>{counts.done}/{counts.total} tasks done</span>
-        {#if counts.running}<span class="sep"></span><span class="run">{counts.running} running</span>{/if}
-        {#if m.ui_change}<span class="sep"></span><span>UI change</span>{/if}
+        <span>작업 {counts.done}/{counts.total} 완료</span>
+        {#if counts.running}<span class="run">{counts.running}개 실행 중</span>{/if}
+        {#if m.ui_change}<span>UI 변경 포함</span>{/if}
       </div>
     </div>
     <div class="actions">
       {#if m.phase === 'plan_review'}
-        <button class="btn" onclick={() => store.act({ op: 'reject', mission: m.id }, 'Plan rejected, re-planning')}>Reject</button>
-        <button class="btn primary" onclick={() => store.act({ op: 'approve', mission: m.id }, 'Plan approved')}>Approve plan</button>
+        <button class="btn" onclick={() => store.act({ op: 'reject', mission: m.id }, '계획을 반려했어요. 다시 계획합니다')}>반려</button>
+        <button class="btn primary" onclick={() => store.act({ op: 'approve', mission: m.id }, '계획을 승인했어요')}>계획 승인</button>
       {/if}
       {#if !terminal}
-        <button class="btn danger" aria-expanded={confirmCancel} onclick={() => (confirmCancel = !confirmCancel)}>Cancel</button>
+        <button class="btn danger" aria-expanded={confirmCancel} onclick={() => (confirmCancel = !confirmCancel)}>취소</button>
         {#if confirmCancel}
-          <div class="confirm" role="group" aria-label="Confirm cancel">
-            <button class="btn" onclick={() => (confirmCancel = false)}>Keep</button>
-            <button class="btn danger" onclick={() => store.act({ op: 'cancel', mission: m.id }, 'Mission cancelled')}>Stop workers</button>
+          <div class="confirm" role="group" aria-label="취소 확인">
+            <button class="btn" onclick={() => (confirmCancel = false)}>계속 진행</button>
+            <button class="btn danger" onclick={() => store.act({ op: 'cancel', mission: m.id }, '미션을 취소했어요')}>워커 멈추기</button>
           </div>
         {/if}
       {/if}
@@ -73,14 +72,14 @@
 
   {#if m.phase === 'plan_review' && planner}
     <div class="card review">
-      <div class="label">Plan awaiting your review</div>
+      <div class="label">승인을 기다리는 계획</div>
       <p>{planner.result.summary}</p>
       <ol class="slices">
         {#each m.slices as s, i (i)}
           <li>
             <strong>{s.name}</strong>
             {#if s.files?.length}<span class="mono">{s.files.join(', ')}</span>{/if}
-            {#if s.deps?.length}<span class="deps">after {s.deps.map((d) => m.slices[d]?.name ?? d).join(', ')}</span>{/if}
+            {#if s.deps?.length}<span class="deps">선행: {s.deps.map((d) => m.slices[d]?.name ?? d).join(', ')}</span>{/if}
           </li>
         {/each}
       </ol>
@@ -89,19 +88,19 @@
 
   {#if blocker}
     <div class="card bad">
-      <div class="label">{m.cancelled ? 'Cancelled' : `Blocked at ${ROLE_LABEL[blocker.role]}`}</div>
+      <div class="label">{m.cancelled ? '취소됨' : `${ROLE_LABEL[blocker.role]} 단계에서 막힘`}</div>
       {#if m.cancelled}
-        <p>You cancelled this mission.</p>
+        <p>직접 취소한 미션입니다.</p>
       {:else}
         <p>{blocker.result?.summary ?? ''}</p>
-        {#each blocker.result?.blockers ?? [] as b, i (i)}<p class="mono">• {b}</p>{/each}
+        {#each blocker.result?.blockers ?? [] as b, i (i)}<p class="mono">- {b}</p>{/each}
       {/if}
     </div>
   {/if}
 
   {#each asks as t (t.id)}
     <button class="card ask" onclick={() => (store.session = t.id)}>
-      <div class="label">{taskLabel(m, t)} asks · task {shortId(t.id)}</div>
+      <div class="label">{taskLabel(m, t)}의 질문, 작업 {shortId(t.id)}</div>
       <p>{t.ask}</p>
     </button>
   {/each}
@@ -110,7 +109,7 @@
     {#if m.tasks.length}
       {#key m.id}<Graph mission={m} />{/key}
     {:else}
-      <p class="empty">Waiting for the first worker…</p>
+      <p class="empty">첫 워커를 기다리는 중…</p>
     {/if}
   </div>
 </section>
@@ -154,11 +153,8 @@
     color: var(--muted);
     font-size: 12px;
   }
-  .sep {
-    width: 3px;
-    height: 3px;
-    border-radius: 50%;
-    background: var(--faint);
+  .sub > span + span {
+    margin-left: var(--s2);
   }
   .run {
     color: var(--accent);
@@ -181,7 +177,7 @@
     border-radius: var(--radius-sm);
     background: var(--surface-3);
     border: 1px solid var(--border-strong);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 10px 30px var(--scrim);
     white-space: nowrap;
   }
   .stepper {
@@ -207,7 +203,7 @@
     }
   }
   .review {
-    border-color: rgba(245, 183, 79, 0.35);
+    border-color: var(--warning-line);
   }
   .review,
   .bad,
@@ -219,15 +215,15 @@
     color: var(--warning);
   }
   .bad {
-    border-color: rgba(240, 106, 106, 0.35);
+    border-color: var(--danger-line);
   }
   .bad .label {
     color: var(--danger);
   }
   .ask {
     width: 100%;
-    border-color: rgba(245, 183, 79, 0.35);
-    background: rgba(245, 183, 79, 0.05);
+    border-color: var(--warning-line);
+    background: var(--warning-wash);
   }
   .slices {
     margin: 0;
@@ -254,7 +250,7 @@
     border-radius: var(--radius);
     border: 1px solid var(--border);
     background-color: var(--surface);
-    background-image: radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+    background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
     background-size: 22px 22px;
   }
   .empty {

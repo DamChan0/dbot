@@ -198,8 +198,8 @@
       {#each layout.cols as c (c.key)}
         <div class="col-head" style="transform: translate({c.x}px, {PAD}px)">
           {PHASE_LABEL[c.phase]}
-          {#if c.phase === 'impl' || c.phase === 'qa'}<span>round {c.round}</span>{/if}
-          {#if c.phase === 'plan' && c.tasks[0] && superseded(mission, c.tasks[0])}<span>rejected</span>{/if}
+          {#if c.phase === 'impl' || c.phase === 'qa'}<span>라운드 {c.round}</span>{/if}
+          {#if c.phase === 'plan' && c.tasks[0] && superseded(mission, c.tasks[0])}<span>반려됨</span>{/if}
         </div>
       {/each}
       {#each mission.tasks as t (t.id)}
@@ -247,11 +247,11 @@
     opacity: 0.75;
   }
   .edge.done {
-    stroke: rgba(62, 207, 142, 0.45);
+    stroke: var(--success-line);
   }
   .edge.failed,
   .edge.blocked {
-    stroke: rgba(240, 106, 106, 0.45);
+    stroke: var(--danger-line);
   }
   .edge.queued {
     stroke-dasharray: 4 5;
@@ -273,14 +273,11 @@
     align-items: baseline;
     font-size: 11px;
     font-weight: 650;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
     color: var(--muted);
     transition: transform 500ms var(--ease);
   }
   .col-head span {
     font-weight: 500;
-    letter-spacing: 0.02em;
     text-transform: none;
     color: var(--faint);
   }

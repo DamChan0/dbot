@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Event stream and window state for the main window",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:default"]
 }
