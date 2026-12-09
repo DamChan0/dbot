@@ -374,16 +374,7 @@ impl Mission {
                             *d = true;
                         }
                     }
-                    r if r.is_qa() => {
-                        for &s in &result.failed_slices {
-                            if (s as usize) < n && !self.rework.contains(&s) {
-                                self.rework.push(s);
-                            }
-                        }
-                        if !ok && result.failed_slices.is_empty() {
-                            self.rework_all = true;
-                        }
-                    }
+                    r if r.is_qa() => note_qa(&mut self.rework, &mut self.rework_all, n, result),
                     _ => {}
                 }
             }
@@ -419,5 +410,24 @@ impl Mission {
                 t.status = TaskStatus::Stalled;
             }
         }
+    }
+}
+
+/// Records a QA verdict. Any index outside the plan (QA miscounted), or a failure that
+/// names no valid slice, reworks every slice: a failed QA never passes silently.
+fn note_qa(rework: &mut SmallVec<[u16; 4]>, all: &mut bool, n: usize, r: &WorkerResult) {
+    let mut named = false;
+    for &s in &r.failed_slices {
+        if (s as usize) < n {
+            named = true;
+            if !rework.contains(&s) {
+                rework.push(s);
+            }
+        } else {
+            *all = true;
+        }
+    }
+    if r.status != ResultStatus::Done && !named {
+        *all = true;
     }
 }

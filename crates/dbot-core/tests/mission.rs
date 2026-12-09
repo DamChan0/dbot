@@ -247,6 +247,27 @@ fn qa_failed_without_slices_reworks_all() {
 }
 
 #[test]
+fn qa_index_out_of_range_reworks_all() {
+    // A 1-based `[1]` on a one-slice plan used to be dropped, so QA failed yet the
+    // mission ended Done.
+    let mut h = Harness::new(policy(false));
+    let impls = h.run_to_impl(vec![slice("a", &["a.rs"], &[])]);
+    let qa = h.finish(impls[0].0, ok());
+    h.finish(qa[0].0, qa_fail(&[1]));
+    let rework = h.finish(qa[1].0, ok());
+    assert_eq!((h.m.phase, h.m.round), (Phase::Impl, 1));
+    assert_eq!(rework.iter().map(|s| s.2).collect::<Vec<_>>(), [Some(0)]);
+    // One valid index plus one bad one: the bad index still reworks everything.
+    let mut h = Harness::new(policy(false));
+    let impls = h.run_to_impl(two_slices());
+    h.finish(impls[0].0, ok());
+    let qa = h.finish(impls[1].0, ok());
+    h.finish(qa[0].0, qa_fail(&[0, 7]));
+    let rework = h.finish(qa[1].0, ok());
+    assert_eq!(rework.len(), 2);
+}
+
+#[test]
 fn max_rounds_blocks() {
     let mut h = Harness::new(policy(false));
     let impls = h.run_to_impl(vec![slice("a", &["a.rs"], &[])]);

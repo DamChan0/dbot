@@ -14,8 +14,8 @@ use tokio::sync::{mpsc, oneshot};
 pub enum Req {
     Create {
         title: Box<str>,
-        #[serde(default)]
-        cwd: Option<Box<str>>,
+        /// Absolute path of an existing directory; workers run there.
+        cwd: Box<str>,
         #[serde(default)]
         isolate: bool,
     },

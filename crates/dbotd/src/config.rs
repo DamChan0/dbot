@@ -17,11 +17,24 @@ pub enum BackendChoice {
     Orca,
 }
 
-/// Worker command; the rendered prompt is appended as the last argument.
+/// What happens to a task that runs longer than `task_timeout_min`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TimeoutAction {
+    /// Show it as stalled; a late result is still accepted.
+    Mark,
+    /// Stop the worker and block the task (`dbot retry` runs it again).
+    Kill,
+}
+
+/// Worker command; the instruction to read the prompt file is appended as the last argument.
 #[derive(Clone, Debug)]
 pub struct Agent {
     pub name: Box<str>,
     pub cmd: Vec<Box<str>>,
+    /// Non-interactive variant for roles that are never resumed (all but impl), so no
+    /// interactive dialog can stall them. Empty or absent: `cmd` is used.
+    pub oneshot_cmd: Option<Vec<Box<str>>>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -31,6 +44,7 @@ pub struct Config {
     pub max_workers: u8,
     pub max_rounds: u8,
     pub task_timeout_min: u32,
+    pub timeout_action: TimeoutAction,
     pub plan_approval: bool,
     pub impl_agent: Box<str>,
     pub review_agent: Box<str>,
@@ -46,6 +60,7 @@ impl Default for Config {
             max_workers: 4,
             max_rounds: 3,
             task_timeout_min: 45,
+            timeout_action: TimeoutAction::Mark,
             plan_approval: true,
             impl_agent: "omp".into(),
             review_agent: "codex".into(),
@@ -55,36 +70,65 @@ impl Default for Config {
     }
 }
 
+fn argv(cmd: &[&str]) -> Vec<Box<str>> {
+    cmd.iter().map(|&s| s.into()).collect()
+}
+
 fn default_agents() -> Vec<Agent> {
-    let a = |name: &str, cmd: &[&str]| Agent {
+    let a = |name: &str, cmd: &[&str], oneshot: Option<&[&str]>| Agent {
         name: name.into(),
-        cmd: cmd.iter().map(|&s| s.into()).collect(),
+        cmd: argv(cmd),
+        oneshot_cmd: oneshot.map(argv),
     };
     // Interactive CLIs with the prompt as the initial message: the session stays open,
     // so QA rework and answers can be typed into it. Nobody sits at a worker's terminal,
     // so tool approval prompts are turned off (workers run tools unattended).
+    // Codex's TUI stops at folder-trust and hook-review dialogs, so roles that are never
+    // resumed run `codex exec`, which has no TUI.
     vec![
-        a("omp", &["omp", "--auto-approve"]),
-        a("claude", &["claude", "--dangerously-skip-permissions"]),
+        a("omp", &["omp", "--auto-approve"], None),
+        a(
+            "claude",
+            &["claude", "--dangerously-skip-permissions"],
+            None,
+        ),
         a(
             "codex",
             &["codex", "--dangerously-bypass-approvals-and-sandbox"],
+            Some(&[
+                "codex",
+                "exec",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--skip-git-repo-check",
+            ]),
         ),
-        a("fake", &["sh", FAKE_WORKER]),
+        a("fake", &["sh", FAKE_WORKER], None),
     ]
 }
 
-/// `[agents.<name>] cmd = [...]` entries override/extend the built-ins.
+/// `[agents.<name>] cmd = [...]` / `oneshot_cmd = [...]` entries override/extend the built-ins.
 fn agents<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Agent>, D::Error> {
     #[derive(Deserialize)]
     struct Entry {
-        cmd: Vec<Box<str>>,
+        cmd: Option<Vec<Box<str>>>,
+        oneshot_cmd: Option<Vec<Box<str>>>,
     }
     let mut out = default_agents();
     for (name, e) in BTreeMap::<Box<str>, Entry>::deserialize(d)? {
         match out.iter_mut().find(|a| a.name == name) {
-            Some(a) => a.cmd = e.cmd,
-            None => out.push(Agent { name, cmd: e.cmd }),
+            Some(a) => {
+                if let Some(c) = e.cmd {
+                    a.cmd = c;
+                }
+                if e.oneshot_cmd.is_some() {
+                    a.oneshot_cmd = e.oneshot_cmd;
+                }
+            }
+            None => out.push(Agent {
+                name,
+                cmd: e.cmd.unwrap_or_default(),
+                oneshot_cmd: e.oneshot_cmd,
+            }),
         }
     }
     Ok(out)
@@ -108,12 +152,15 @@ impl Config {
         }
     }
 
-    pub fn agent_cmd(&self, name: &str) -> Option<&[Box<str>]> {
-        self.agents
-            .iter()
-            .find(|a| &*a.name == name)
-            .map(|a| a.cmd.as_slice())
-            .filter(|c| !c.is_empty())
+    /// The command `role` runs with: `oneshot_cmd` for every role but impl (only impl
+    /// sessions are resumed), when the agent has one.
+    pub fn agent_cmd(&self, name: &str, role: Role) -> Option<&[Box<str>]> {
+        let a = self.agents.iter().find(|a| &*a.name == name)?;
+        let oneshot = a
+            .oneshot_cmd
+            .as_deref()
+            .filter(|c| role != Role::Impl && !c.is_empty());
+        Some(oneshot.unwrap_or(&a.cmd)).filter(|c| !c.is_empty())
     }
 
     /// Both agents become the bundled fake worker.
@@ -146,8 +193,33 @@ mod tests {
         .unwrap();
         assert_eq!((c.max_workers, c.max_rounds, c.ring_bytes), (2, 3, 65536));
         assert_eq!(c.backend, BackendChoice::Auto);
-        assert_eq!(c.agent_cmd("omp").unwrap().len(), 2);
-        assert!(c.agent_cmd("x").is_some() && c.agent_cmd("codex").is_some());
+        assert_eq!(c.agent_cmd("omp", Role::Impl).unwrap().len(), 2);
+        assert!(c.agent_cmd("x", Role::Impl).is_some());
+        assert!(c.agent_cmd("codex", Role::Impl).is_some());
         assert_eq!(c.agent_for(Role::QaReview), "codex");
+        assert_eq!(c.timeout_action, TimeoutAction::Mark);
+    }
+
+    #[test]
+    fn review_runs_codex_without_tui() {
+        let c = Config::default();
+        let review = c.agent_cmd(&c.review_agent, Role::QaReview).unwrap();
+        assert_eq!(&*review[1], "exec");
+        // Impl sessions are resumed, so they keep the interactive command.
+        assert_ne!(&*c.agent_cmd("codex", Role::Impl).unwrap()[1], "exec");
+        let c: Config = toml::from_str(
+            "timeout_action = \"kill\"\n[agents.codex]\ncmd = [\"codex\", \"-c\", \"x=1\"]\n\
+             [agents.omp]\noneshot_cmd = [\"omp\", \"-p\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.timeout_action, TimeoutAction::Kill);
+        // Overriding `cmd` keeps the built-in oneshot command, and vice versa.
+        assert_eq!(&*c.agent_cmd("codex", Role::QaReview).unwrap()[1], "exec");
+        assert_eq!(&*c.agent_cmd("codex", Role::Impl).unwrap()[1], "-c");
+        assert_eq!(&*c.agent_cmd("omp", Role::Planner).unwrap()[1], "-p");
+        assert_eq!(
+            &*c.agent_cmd("omp", Role::Impl).unwrap()[1],
+            "--auto-approve"
+        );
     }
 }

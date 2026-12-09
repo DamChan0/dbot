@@ -18,6 +18,7 @@ fn config() -> Config {
         agents: vec![Agent {
             name: "planner".into(),
             cmd: vec!["sh".into(), "-c".into(), PLANNER.into(), "agent".into()],
+            oneshot_cmd: None,
         }],
         ..Config::default()
     }
@@ -77,6 +78,55 @@ fn create_then_snapshot() {
         c.call(r#"{"op":"snapshot"}"#)["missions"][0]["id"].as_u64(),
         Some(id)
     );
+}
+
+#[test]
+fn bad_cwd_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = start(dir.path());
+    let mut c = Client::new(&p);
+    let file = dir.path().join("f.txt");
+    std::fs::write(&file, "").unwrap();
+    for cwd in ["rel/dir", "/nonexistent/dbot", file.to_str().unwrap()] {
+        let req = serde_json::json!({"op": "create", "title": "t", "cwd": cwd});
+        let r = c.call(&req.to_string());
+        assert_eq!(r["ok"], false, "{cwd}: {r}");
+    }
+    assert_eq!(c.call(r#"{"op":"create","title":"t"}"#)["ok"], false);
+    assert!(
+        c.call(r#"{"op":"snapshot"}"#)["missions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // A directory that disappears later blocks the next task instead of running it in $HOME.
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let req = serde_json::json!({"op": "create", "title": "t", "cwd": work});
+    assert_eq!(c.call(&req.to_string())["ok"], true);
+    let wait = |c: &mut Client, phase: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let s = c.call(r#"{"op":"snapshot"}"#);
+            if s["missions"][0]["phase"] == phase {
+                return s;
+            }
+            assert!(Instant::now() < deadline, "never reached {phase}: {s}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait(&mut c, "plan_review");
+    std::fs::remove_dir(&work).unwrap();
+    assert_eq!(c.call(r#"{"op":"approve","mission":0}"#)["ok"], true);
+    let s = wait(&mut c, "blocked");
+    let last = s["missions"][0]["tasks"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    let summary = last["result"]["summary"].as_str().unwrap();
+    assert!(summary.contains("not a directory"), "{last}");
 }
 
 #[test]

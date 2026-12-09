@@ -21,7 +21,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
 use crate::backend::{Backend, BackendMsg, SpawnSpec};
-use crate::config::Config;
+use crate::config::{Config, TimeoutAction};
 use crate::ipc::{self, Call, Reply, Req};
 use crate::paths::Paths;
 use crate::prompt::{self, PromptCtx};
@@ -65,7 +65,7 @@ pub async fn run(cfg: Config, paths: Paths) -> io::Result<()> {
             Some(c) = call_rx.recv() => actor.call(c).await,
             Some(w) = watch_rx.recv() => actor.watch(w).await,
             Some(b) = backend_rx.recv() => actor.backend_msg(b).await,
-            _ = tick.tick() => actor.check_timeouts(),
+            _ = tick.tick() => actor.check_timeouts().await,
         }
     }
 }
@@ -331,8 +331,13 @@ impl Actor {
         if let Err(e) = fs::create_dir_all(&dir).and_then(|_| fs::write(&prompt_file, &text)) {
             return fail(self, format!("cannot write {}: {e}", prompt_file.display()));
         }
+        // portable-pty silently starts a worker in $HOME when its cwd is not a directory.
+        if !cwd.is_dir() {
+            let msg = format!("working directory {} is not a directory", cwd.display());
+            return fail(self, msg);
+        }
         let agent = self.cfg.agent_for(role);
-        let Some(cmd) = self.cfg.agent_cmd(agent) else {
+        let Some(cmd) = self.cfg.agent_cmd(agent, role) else {
             let msg = format!("unknown agent {agent:?} (see [agents] in config)");
             return fail(self, msg);
         };
@@ -444,23 +449,35 @@ impl Actor {
         }
     }
 
-    /// Over the limit = stalled (reported, never killed).
-    fn check_timeouts(&mut self) {
-        let limit = Duration::from_secs(u64::from(self.cfg.task_timeout_min) * 60);
-        let mut stalled: SmallVec<[TaskId; 4]> = SmallVec::new();
+    /// Over the limit: marked stalled, or with `timeout_action = "kill"` stopped and blocked.
+    async fn check_timeouts(&mut self) {
+        let min = self.cfg.task_timeout_min;
+        let limit = Duration::from_secs(u64::from(min) * 60);
+        let mut over: SmallVec<[TaskId; 4]> = SmallVec::new();
         self.running.retain(|&(t, at)| {
-            let over = at.elapsed() > limit;
-            if over {
-                stalled.push(t);
+            let late = at.elapsed() > limit;
+            if late {
+                over.push(t);
             }
-            !over
+            !late
         });
-        for t in stalled {
-            eprintln!(
-                "dbotd: task {t} stalled (> {} min)",
-                self.cfg.task_timeout_min
-            );
-            self.emit(t.mission(), Event::TaskStalled { task: t });
+        for t in over {
+            let m = t.mission();
+            if self.cfg.timeout_action == TimeoutAction::Mark {
+                eprintln!("dbotd: task {t} stalled (> {min} min)");
+                self.emit(m, Event::TaskStalled { task: t });
+                continue;
+            }
+            eprintln!("dbotd: task {t} timed out (> {min} min), stopping it");
+            let session = self.mission(m).ok().and_then(|x| x.task(t)?.session);
+            // Finished first, so the worker's exit is not reported as a crash.
+            let r = blocked(format!("timed out after {min} min; stopped"));
+            self.finished(m, t, r).await;
+            if let Some(s) = session
+                && let Err(e) = self.backend.stop(s).await
+            {
+                eprintln!("dbotd: stopping session {s}: {e}");
+            }
         }
     }
 
@@ -495,13 +512,14 @@ impl Actor {
                 if id.0 > MissionId::MAX {
                     return Err("mission id space exhausted".into());
                 }
-                let cwd = match cwd {
-                    Some(c) => c,
-                    None => std::env::current_dir()
-                        .map_err(|e| e.to_string())?
-                        .to_string_lossy()
-                        .into(),
-                };
+                // portable-pty silently runs a worker in $HOME when its cwd is not a
+                // directory, and workers run with approvals off.
+                let dir = Path::new(&*cwd);
+                if !dir.is_absolute() || !dir.is_dir() {
+                    return Err(format!(
+                        "cwd {cwd:?} is not an absolute path to an existing directory"
+                    ));
+                }
                 fs::create_dir_all(self.paths.mission_dir(id).join("tasks"))
                     .map_err(|e| e.to_string())?;
                 self.missions.push(Mission::new(id, self.policy));

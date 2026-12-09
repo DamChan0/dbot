@@ -48,7 +48,9 @@ pub fn render(role: Role, ctx: &PromptCtx<'_>, out: &mut String) {
         }
     }
     if role.is_qa() && !ctx.slices.is_empty() {
-        out.push_str("\n## Slices (report failures by index)\n");
+        out.push_str(
+            "\n## Slices\nReport failures in `failed_slices` by these 0-based indexes (the first slice is 0).\n",
+        );
         for (i, s) in ctx.slices.iter().enumerate() {
             let _ = write!(out, "{i}: {} (", s.name);
             for (k, f) in s.files.iter().enumerate() {
