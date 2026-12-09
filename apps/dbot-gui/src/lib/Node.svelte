@@ -1,7 +1,8 @@
 <script>
   import { store, ROLE_LABEL } from './state.svelte.js';
+  import { inView } from './inView.js';
 
-  let { task, slice = null, x, y } = $props();
+  let { task, slice = null, replaced = false, x, y } = $props();
   const typing = $derived(task.session != null && store.typing[task.session]);
   const selected = $derived(store.session === task.id);
   const STATUS = {
@@ -24,10 +25,12 @@
 <button
   class="node {task.status}"
   class:selected
+  class:replaced
   class:asking={!!task.ask}
   style="transform: translate({x}px, {y}px)"
   onclick={() => (store.session = task.id)}
-  aria-label="{ROLE_LABEL[task.role]} task {task.id}, {task.status}"
+  aria-label="{ROLE_LABEL[task.role]}{slice ? ` · ${slice.name}` : ''}, {replaced ? 'rejected' : task.status}"
+  use:inView
 >
   <span class="inner">
     <span class="top">
@@ -56,7 +59,7 @@
       {:else if typing}
         <span class="typing" aria-label="writing"><i></i><i></i><i></i></span>
       {:else}
-        <span class="status">{STATUS[task.status]}</span>
+        <span class="status">{replaced ? 'Rejected' : STATUS[task.status]}</span>
       {/if}
       {#if task.session != null}<span class="sess">s{task.session}</span>{/if}
     </span>
@@ -111,14 +114,16 @@
   .node.running .inner {
     border-color: rgba(124, 156, 255, 0.55);
   }
-  /* Pulse: an outline that grows and fades. */
+  /* Pulse: an outline that grows and fades in a short stepped burst, then rests.
+     Every frame of a running animation repaints the window, so it idles most of the cycle. */
   .node.running::before {
     content: '';
     position: absolute;
     inset: 0;
     border-radius: var(--radius);
     border: 1.5px solid var(--accent);
-    animation: pulse 2s var(--ease) infinite;
+    opacity: 0;
+    animation: pulse 2.4s steps(5) infinite;
   }
   .node.asking::before {
     border-color: var(--warning);
@@ -128,10 +133,14 @@
       transform: scale(1);
       opacity: 0.7;
     }
+    30%,
     to {
       transform: scale(1.08, 1.2);
       opacity: 0;
     }
+  }
+  .node.replaced {
+    opacity: 0.55;
   }
   .node.failed .inner,
   .node.blocked .inner {
@@ -255,7 +264,8 @@
     border-radius: 50%;
     border: 2px solid rgba(124, 156, 255, 0.25);
     border-top-color: var(--accent);
-    animation: spin 900ms linear infinite;
+    /* ~8 fps is plenty for a spinner and costs a fraction of a smooth one (G3). */
+    animation: spin 1s steps(8) infinite;
   }
   @keyframes spin {
     to {
@@ -278,7 +288,7 @@
     height: 5px;
     border-radius: 50%;
     background: var(--accent);
-    animation: bounce 1s var(--ease) infinite;
+    animation: bounce 1s steps(3) infinite;
   }
   .typing i:nth-child(2) {
     animation-delay: 0.15s;

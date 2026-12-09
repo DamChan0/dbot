@@ -1,7 +1,7 @@
 <script>
   import Stepper from './Stepper.svelte';
   import Graph from './Graph.svelte';
-  import { store, roleTaskPhase, ROLE_LABEL } from './state.svelte.js';
+  import { store, roleTaskPhase, taskLabel, shortId, ROLE_LABEL } from './state.svelte.js';
 
   let { m } = $props();
 
@@ -28,11 +28,20 @@
   });
 </script>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'Escape' && confirmCancel) {
+      confirmCancel = false;
+      e.preventDefault();
+    }
+  }}
+/>
+
 <section class="detail">
   <header class="head">
     <div class="title">
       <div class="label">Mission #{m.id}{m.isolate ? ' · isolated' : ''}</div>
-      <h1>{m.title}</h1>
+      <h1 title={m.title}>{m.title}</h1>
       <div class="sub">
         <span class="mono">{m.cwd}</span>
         <span class="sep"></span>
@@ -47,11 +56,12 @@
         <button class="btn primary" onclick={() => store.act({ op: 'approve', mission: m.id }, 'Plan approved')}>Approve plan</button>
       {/if}
       {#if !terminal}
+        <button class="btn danger" aria-expanded={confirmCancel} onclick={() => (confirmCancel = !confirmCancel)}>Cancel</button>
         {#if confirmCancel}
-          <button class="btn" onclick={() => (confirmCancel = false)}>Keep</button>
-          <button class="btn danger" onclick={() => store.act({ op: 'cancel', mission: m.id }, 'Mission cancelled')}>Stop workers</button>
-        {:else}
-          <button class="btn danger" onclick={() => (confirmCancel = true)}>Cancel</button>
+          <div class="confirm" role="group" aria-label="Confirm cancel">
+            <button class="btn" onclick={() => (confirmCancel = false)}>Keep</button>
+            <button class="btn danger" onclick={() => store.act({ op: 'cancel', mission: m.id }, 'Mission cancelled')}>Stop workers</button>
+          </div>
         {/if}
       {/if}
     </div>
@@ -80,21 +90,25 @@
   {#if blocker}
     <div class="card bad">
       <div class="label">{m.cancelled ? 'Cancelled' : `Blocked at ${ROLE_LABEL[blocker.role]}`}</div>
-      <p>{blocker.result?.summary ?? ''}</p>
-      {#each blocker.result?.blockers ?? [] as b, i (i)}<p class="mono">• {b}</p>{/each}
+      {#if m.cancelled}
+        <p>You cancelled this mission.</p>
+      {:else}
+        <p>{blocker.result?.summary ?? ''}</p>
+        {#each blocker.result?.blockers ?? [] as b, i (i)}<p class="mono">• {b}</p>{/each}
+      {/if}
     </div>
   {/if}
 
   {#each asks as t (t.id)}
     <button class="card ask" onclick={() => (store.session = t.id)}>
-      <div class="label">{ROLE_LABEL[t.role]} asks · task {t.id}</div>
+      <div class="label">{taskLabel(m, t)} asks · task {shortId(t.id)}</div>
       <p>{t.ask}</p>
     </button>
   {/each}
 
   <div class="graph">
     {#if m.tasks.length}
-      <Graph mission={m} />
+      {#key m.id}<Graph mission={m} />{/key}
     {:else}
       <p class="empty">Waiting for the first worker…</p>
     {/if}
@@ -125,6 +139,12 @@
     font-weight: 680;
     letter-spacing: -0.01em;
     margin: 2px 0 var(--s2);
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
   }
   .sub {
     display: flex;
@@ -144,9 +164,25 @@
     color: var(--accent);
   }
   .actions {
+    position: relative;
     display: flex;
     gap: var(--s2);
     flex: none;
+  }
+  /* Cancel confirmation floats under the button: the header never reflows. */
+  .confirm {
+    position: absolute;
+    right: 0;
+    top: calc(100% + var(--s2));
+    z-index: 5;
+    display: flex;
+    gap: var(--s2);
+    padding: var(--s2);
+    border-radius: var(--radius-sm);
+    background: var(--surface-3);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+    white-space: nowrap;
   }
   .stepper {
     padding: var(--s4) var(--s5);
@@ -173,6 +209,12 @@
   .review {
     border-color: rgba(245, 183, 79, 0.35);
   }
+  .review,
+  .bad,
+  .ask {
+    max-height: 34vh;
+    overflow: auto;
+  }
   .review .label {
     color: var(--warning);
   }
@@ -183,6 +225,7 @@
     color: var(--danger);
   }
   .ask {
+    width: 100%;
     border-color: rgba(245, 183, 79, 0.35);
     background: rgba(245, 183, 79, 0.05);
   }
@@ -204,9 +247,10 @@
     font-size: 12px;
   }
   .graph {
+    position: relative;
     flex: 1;
     min-height: 0;
-    overflow: auto;
+    overflow: hidden; /* Graph scrolls itself, fitted to this box */
     border-radius: var(--radius);
     border: 1px solid var(--border);
     background-color: var(--surface);

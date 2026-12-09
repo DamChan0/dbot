@@ -1,7 +1,7 @@
 <script>
   import { invoke } from '@tauri-apps/api/core';
   import { fly } from 'svelte/transition';
-  import { store, ROLE_LABEL, decodeB64, plainTail, isFinished } from './state.svelte.js';
+  import { store, ROLE_LABEL, decodeB64, plainTail, isFinished, narrow, reducedMotion, shortId } from './state.svelte.js';
 
   let { taskId } = $props();
   const task = $derived(store.task(taskId));
@@ -55,10 +55,34 @@
     if (!text) return;
     if (await store.act({ op: 'answer', task: taskId, text }, 'Answer sent')) answer = '';
   }
+
+  const TABS = [
+    ['output', 'Output'],
+    ['prompt', 'Prompt'],
+    ['result', 'Result'],
+  ];
+  const close = () => (store.session = null);
+
+  /** Arrow keys move between tabs (roving tabindex). */
+  function roving(e) {
+    const d = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!d) return;
+    const i = TABS.findIndex(([id]) => id === tab);
+    tab = TABS[(i + d + TABS.length) % TABS.length][0];
+    const list = e.currentTarget.parentElement;
+    queueMicrotask(() => list.querySelector('[aria-selected="true"]')?.focus());
+  }
+
+  /** Esc closes the panel, unless a pop-up inside it is handling the key. */
+  function esc(e) {
+    if (e.key === 'Escape' && !e.defaultPrevented) close();
+  }
 </script>
 
+<svelte:window onkeydown={esc} />
+
 {#if task}
-  <aside class="panel" transition:fly={{ x: 40, duration: 260 }}>
+  <aside class="panel" class:overlay={narrow.current} transition:fly={{ x: 40, duration: reducedMotion.current ? 0 : 260 }}>
     <header>
       <div>
         <div class="label">{mission?.title}</div>
@@ -68,13 +92,13 @@
         </h2>
         <div class="meta">
           <span class="pill {task.status}">{task.status}</span>
-          <span>task {task.id}</span>
+          <span>task #{shortId(task.id)}</span>
           {#if task.session != null}<span>session {task.session}</span>{/if}
           {#if task.backend}<span>{task.backend}</span>{/if}
           <span>round {task.round}</span>
         </div>
       </div>
-      <button class="close" onclick={() => (store.session = null)} aria-label="Close">
+      <button class="close" onclick={close} aria-label="Close">
         <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" /></svg>
       </button>
     </header>
@@ -88,9 +112,9 @@
       </div>
     {/if}
 
-    <div class="tabs" role="tablist">
-      {#each [['output', 'Output'], ['prompt', 'Prompt'], ['result', 'Result']] as [id, label] (id)}
-        <button role="tab" aria-selected={tab === id} class:on={tab === id} onclick={() => (tab = id)}>{label}</button>
+    <div class="tabs" role="tablist" aria-label="Session views">
+      {#each TABS as [id, label] (id)}
+        <button role="tab" aria-selected={tab === id} tabindex={tab === id ? 0 : -1} class:on={tab === id} onclick={() => (tab = id)} onkeydown={roving}>{label}</button>
       {/each}
     </div>
 
@@ -98,6 +122,9 @@
       {#if tab === 'output'}
         {#if task.backend === 'orca'}
           <p class="note">This worker runs in an Orca terminal tab; its output is there.</p>
+          {#if task.session != null}
+            <button class="btn open" onclick={() => store.act({ op: 'open', session: task.session })}>Orca에서 열기</button>
+          {/if}
         {:else if task.session == null}
           <p class="note">Not started yet.</p>
         {:else if output == null}
@@ -105,7 +132,7 @@
             {#each [92, 74, 86, 58, 80, 66, 90, 40] as w, i (i)}<span style="width:{w}%"></span>{/each}
           </div>
         {:else if output === ''}
-          <p class="note">No output kept for this session (it has ended).</p>
+          <p class="note">{finished ? 'The worker has ended and its output was not kept. See the Result tab.' : 'No output yet.'}</p>
         {:else}
           <pre class="term" bind:this={outEl}>{output}</pre>
         {/if}
@@ -133,6 +160,19 @@
     border-left: 1px solid var(--border);
     background: var(--surface);
     min-height: 0;
+  }
+  /* Window too narrow to share the row: slide over the graph instead of squeezing it. */
+  .panel.overlay {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 10;
+    width: min(440px, 92vw);
+    box-shadow: -18px 0 40px rgba(0, 0, 0, 0.45);
+  }
+  .btn.open {
+    margin-top: var(--s3);
   }
   header {
     display: flex;

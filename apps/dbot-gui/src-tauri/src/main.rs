@@ -1,5 +1,5 @@
 //! Dbot GUI shell: relays the dbotd `subscribe` stream to the webview and forwards the
-//! few user actions (approve/reject/answer/cancel) plus `tail`. No polling: the stream
+//! few user actions (approve/reject/answer/cancel/open) plus `tail`. No polling: the stream
 //! pushes every change, and a dropped daemon is re-joined when its socket reappears.
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -60,7 +60,7 @@ fn stream(app: AppHandle, paths: Paths) {
 #[tauri::command]
 fn request(paths: State<'_, Paths>, req: Value) -> Result<Value, String> {
     let op = req["op"].as_str().unwrap_or_default();
-    if !matches!(op, "approve" | "reject" | "answer" | "cancel" | "tail") {
+    if !matches!(op, "approve" | "reject" | "answer" | "cancel" | "tail" | "open") {
         return Err(format!("operation {op:?} is not available in the GUI"));
     }
     let mut s = UnixStream::connect(&paths.socket).map_err(|e| format!("dbotd: {e}"))?;

@@ -1,19 +1,24 @@
 <script>
   import { fly } from 'svelte/transition';
   import { flip } from 'svelte/animate';
-  import { store } from './state.svelte.js';
+  import { store, reducedMotion } from './state.svelte.js';
 </script>
 
 <div class="toasts" aria-live="polite">
   {#each store.toasts as t (t.id)}
-    <div class="toast {t.kind}" in:fly={{ y: 16, duration: 280 }} out:fly={{ x: 24, duration: 220 }} animate:flip={{ duration: 220 }}>
+    <div
+      class="toast {t.kind}"
+      in:fly={{ y: 16, duration: reducedMotion.current ? 0 : 280 }}
+      out:fly={{ x: 24, duration: reducedMotion.current ? 0 : 220 }}
+      animate:flip={{ duration: reducedMotion.current ? 0 : 220 }}
+    >
       <i></i>{t.text}
     </div>
   {/each}
 </div>
 
 {#if !store.connected}
-  <div class="snackbar" in:fly={{ y: 24, duration: 300 }} role="status">
+  <div class="snackbar" in:fly={{ y: 24, duration: reducedMotion.current ? 0 : 300 }} role="status">
     <span class="bar"><span></span></span>
     Waiting for dbotd… start it with <code>dbot daemon</code>
   </div>

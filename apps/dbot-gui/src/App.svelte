@@ -31,16 +31,24 @@
     <MissionList />
   </aside>
 
-  <main>
+  <main class:stale={!store.connected && store.lastSync > 0} inert={!store.connected && store.lastSync > 0}>
     {#if store.current}
       <MissionDetail m={store.current} />
     {:else}
       <div class="blank">
-        <h2>No mission selected</h2>
-        <p>Create one with <code>dbot mission create "&lt;goal&gt;" --cwd &lt;repo&gt;</code>; it shows up here live.</p>
+        <h2>{store.missions.length ? 'No mission selected' : 'No missions yet'}</h2>
+        {#if !store.connected}
+          <p>dbotd is not running. Start it with <code>dbot daemon</code>; missions appear here once it is up.</p>
+        {:else}
+          <p>Create one with <code>dbot mission create "&lt;goal&gt;" --cwd &lt;repo&gt;</code>; it shows up here live.</p>
+        {/if}
       </div>
     {/if}
   </main>
+
+  {#if !store.connected && store.lastSync}
+    <div class="stale-note" role="status">Offline · last update {new Date(store.lastSync).toLocaleTimeString()}</div>
+  {/if}
 
   {#if store.session != null}
     {#key store.session}
@@ -54,8 +62,10 @@
 
 <style>
   .shell {
+    position: relative;
     display: flex;
     height: 100%;
+    overflow: hidden;
   }
   .side {
     width: 300px;
@@ -114,6 +124,23 @@
     min-width: 0;
     display: flex;
     min-height: 0;
+    transition: opacity 300ms var(--ease);
+  }
+  /* dbotd is gone: what is shown may be out of date. */
+  main.stale {
+    opacity: 0.5;
+  }
+  .stale-note {
+    position: fixed;
+    top: var(--s3);
+    right: var(--s5);
+    z-index: 15;
+    padding: 2px var(--s3);
+    border-radius: 999px;
+    background: var(--surface-3);
+    border: 1px solid var(--border-strong);
+    color: var(--warning);
+    font-size: 12px;
   }
   .blank {
     margin: auto;

@@ -1,40 +1,46 @@
 <script>
   import Ring from './Ring.svelte';
   import { store, alerts, isLive, progress, PHASE_LABEL } from './state.svelte.js';
+  import { inView } from './inView.js';
 
-  // Newest first.
-  const missions = $derived([...store.missions].reverse());
+  // Newest first; what needs you or is running comes before what is over.
+  const newest = $derived([...store.missions].reverse());
+  const open = (m) => !['done', 'blocked'].includes(m.phase);
+  const groups = $derived(
+    [
+      ['Active', newest.filter(open)],
+      ['Finished', newest.filter((m) => !open(m))],
+    ].filter(([, ms]) => ms.length),
+  );
 </script>
 
+{#snippet item(m)}
+  {@const n = alerts(m)}
+  <button class="item" class:active={store.selected === m.id} onclick={() => store.select(m.id)}>
+    <Ring value={progress(m)} done={m.phase === 'done'} blocked={m.phase === 'blocked'} />
+    <div class="meta">
+      <div class="title" title={m.title}>{m.title}</div>
+      <div class="sub">
+        <span class="phase {m.phase}">{m.cancelled ? 'Cancelled' : PHASE_LABEL[m.phase]}</span>
+        {#if m.round > 0}<span class="dot">·</span><span>round {m.round}</span>{/if}
+        <span class="dot">·</span><span>#{m.id}</span>
+      </div>
+    </div>
+    <div class="badges">
+      {#if isLive(m)}
+        <span class="live" use:inView><i></i>Live</span>
+      {/if}
+      {#if n > 0}
+        {#key n}<span class="alert" aria-label="{n} waiting for you">{n}</span>{/key}
+      {/if}
+    </div>
+  </button>
+{/snippet}
+
 <nav class="list" aria-label="Missions">
-  {#each missions as m (m.id)}
-    {@const n = alerts(m)}
-    <button
-      class="item"
-      class:active={store.selected === m.id}
-      onclick={() => {
-        store.selected = m.id;
-        store.session = null;
-      }}
-    >
-      <Ring value={progress(m)} done={m.phase === 'done'} blocked={m.phase === 'blocked'} />
-      <div class="meta">
-        <div class="title" title={m.title}>{m.title}</div>
-        <div class="sub">
-          <span class="phase {m.phase}">{m.cancelled ? 'Cancelled' : PHASE_LABEL[m.phase]}</span>
-          {#if m.round > 0}<span class="dot">·</span><span>round {m.round}</span>{/if}
-          <span class="dot">·</span><span>#{m.id}</span>
-        </div>
-      </div>
-      <div class="badges">
-        {#if isLive(m)}
-          <span class="live"><i></i>Live</span>
-        {/if}
-        {#if n > 0}
-          {#key n}<span class="alert" aria-label="{n} waiting for you">{n}</span>{/key}
-        {/if}
-      </div>
-    </button>
+  {#each groups as [name, ms] (name)}
+    {#if groups.length > 1}<div class="group label">{name}</div>{/if}
+    {#each ms as m (m.id)}{@render item(m)}{/each}
   {:else}
     <div class="empty">
       <p>No missions yet.</p>
@@ -122,11 +128,11 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 2px 8px 2px 6px;
+    padding: 1px 7px 1px 5px;
     border-radius: 999px;
     background: rgba(240, 106, 106, 0.12);
     color: #ff8f8f;
-    font-size: 10px;
+    font-size: 9px;
     font-weight: 700;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -144,13 +150,15 @@
     inset: 0;
     border-radius: 50%;
     background: currentColor;
-    animation: live 1.6s var(--ease) infinite;
+    opacity: 0;
+    animation: live 2.4s steps(5) infinite;
   }
   @keyframes live {
     from {
       transform: scale(1);
       opacity: 0.7;
     }
+    30%,
     to {
       transform: scale(3);
       opacity: 0;
@@ -192,5 +200,8 @@
     font-family: var(--mono);
     font-size: 11px;
     color: var(--faint);
+  }
+  .group {
+    padding: var(--s3) var(--s3) var(--s1);
   }
 </style>

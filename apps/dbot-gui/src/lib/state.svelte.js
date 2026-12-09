@@ -3,6 +3,23 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { MediaQuery } from 'svelte/reactivity';
+
+/** Window too narrow for a side-by-side session panel: it becomes an overlay drawer. */
+export const narrow = new MediaQuery('max-width: 1439px');
+export const reducedMotion = new MediaQuery('prefers-reduced-motion: reduce');
+
+/** Short per-mission task number (ids pack `mission << 16 | n`). */
+export const shortId = (id) => id & 0xffff;
+
+/** "Impl · a" / "Verify" / "Planner": how a task is named for people. */
+export function taskLabel(m, t) {
+  const slice = t.slice != null ? m?.slices?.[t.slice]?.name : null;
+  return slice ? `${ROLE_LABEL[t.role]} · ${slice}` : ROLE_LABEL[t.role];
+}
+
+/** A planner whose plan was rejected: a later planner replaced it. */
+export const superseded = (m, t) => t.role === 'planner' && m.tasks.findLast((x) => x.role === 'planner') !== t;
 
 export const PHASES = ['plan', 'plan_review', 'recon', 'impl', 'qa', 'done'];
 export const PHASE_LABEL = {
@@ -46,6 +63,8 @@ class Store {
   /** session id → last activity time; only sessions active recently are present. */
   typing = $state({});
   toasts = $state([]);
+  /** Wall-clock ms of the last line from dbotd (shown while offline). Not reactive. */
+  lastSync = 0;
   /** Mission id that just reached Done (drives the confetti). */
   celebrate = $state(null);
   #toastId = 0;
@@ -64,6 +83,13 @@ class Store {
     return m?.tasks.find((t) => t.id === id);
   }
 
+  /** Selects a mission; the session panel belongs to the previous one, so it closes. */
+  select(id) {
+    if (this.selected === id) return;
+    this.selected = id;
+    this.session = null;
+  }
+
   toast(text, kind = 'info') {
     const id = ++this.#toastId;
     this.toasts.push({ id, text, kind });
@@ -78,7 +104,9 @@ class Store {
       if (okText) this.toast(okText, 'success');
       return r;
     } catch (e) {
-      this.toast(String(e), 'error');
+      const msg = String(e);
+      // The socket is gone: say what to do instead of showing the OS error.
+      this.toast(/^dbotd: /.test(msg) ? "Can't reach dbotd. Start it with `dbot daemon`, then retry." : msg, 'error');
       return null;
     }
   }
@@ -88,7 +116,7 @@ class Store {
     this.missions = s.missions;
     if (this.selected == null || !this.mission(this.selected)) {
       const live = s.missions.findLast((m) => !['done', 'blocked'].includes(m.phase));
-      this.selected = (live ?? s.missions.at(-1))?.id ?? null;
+      this.select((live ?? s.missions.at(-1))?.id ?? null);
     }
   }
 
@@ -119,7 +147,7 @@ class Store {
         tasks: [],
       });
       if (this.selected == null || this.mission(this.selected)?.phase === 'done') {
-        this.selected = ev.id;
+        this.select(ev.id);
       }
       this.toast(`Mission ${ev.id} created`);
       return;
@@ -169,7 +197,7 @@ class Store {
       case 'AskRaised':
         if (!t) break;
         t.ask = ev.question;
-        this.toast(`Task ${ev.task} asks a question`, 'warning');
+        this.toast(`${taskLabel(m, t)} asks a question`, 'warning');
         break;
       case 'Answered':
         if (t) delete t.ask;
@@ -182,6 +210,7 @@ class Store {
   }
 
   apply(line) {
+    this.lastSync = Date.now();
     const v = JSON.parse(line);
     if (v.missions) this.#snapshot(v);
     else if (v.activity != null) this.#activity(v.activity);
@@ -227,9 +256,11 @@ function lastPhase(m) {
 /** Graph columns: one per (phase, round) in order of appearance. */
 export function columns(m) {
   const cols = [];
+  let planners = 0;
   for (const t of m.tasks) {
     const phase = roleTaskPhase(t.role);
-    const key = `${phase}:${phase === 'plan' || phase === 'recon' ? 0 : t.round}`;
+    // A rejected plan stays in the graph; its re-plan gets a column of its own.
+    const key = phase === 'plan' ? `plan:${planners++}` : `${phase}:${phase === 'recon' ? 0 : t.round}`;
     let c = cols.find((x) => x.key === key);
     if (!c) {
       c = { key, phase, round: t.round, tasks: [] };

@@ -116,11 +116,21 @@ p {
   border: 2px solid var(--bg);
 }
 
-/* Window hidden or minimized: freeze every repeating animation. */
+/* Window hidden, minimized or unfocused, or the element itself out of view
+   (see inView.js): freeze every repeating animation. */
 :root.paused *,
 :root.paused *::before,
-:root.paused *::after {
+:root.paused *::after,
+[data-off],
+[data-off] *,
+[data-off]::before,
+[data-off]::after {
   animation-play-state: paused !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,5 +1,6 @@
 <script>
   import { PHASES, PHASE_LABEL } from './state.svelte.js';
+  import { inView } from './inView.js';
 
   let { phase, round = 0, blockedAt = null } = $props();
   // A blocked mission shows where it stopped.
@@ -7,9 +8,9 @@
   const idx = $derived(PHASES.indexOf(at));
 </script>
 
-<ol class="stepper" class:blocked={phase === 'blocked'}>
+<ol class="stepper" class:blocked={phase === 'blocked'} use:inView>
   {#each PHASES as p, i (p)}
-    <li class:done={i < idx || phase === 'done'} class:current={i === idx && phase !== 'done'}>
+    <li class:done={i < idx || phase === 'done'} class:current={i === idx && phase !== 'done'} class:finished={phase === 'done'}>
       <span class="node">
         {#if i < idx || phase === 'done'}
           <svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-7" /></svg>
@@ -39,6 +40,12 @@
   }
   /* Narrow (session panel open): only the current step keeps its label. */
   @container (max-width: 620px) {
+    li:not(.current):not(.finished) .name {
+      display: none;
+    }
+  }
+  /* Finished: nothing is current, so every label stays until it really cannot fit. */
+  @container (max-width: 400px) {
     li:not(.current) .name {
       display: none;
     }
@@ -91,7 +98,8 @@
     inset: -5px;
     border-radius: 50%;
     border: 1.5px solid var(--accent);
-    animation: ping 1.8s var(--ease) infinite;
+    opacity: 0;
+    animation: ping 2.4s steps(5) infinite;
   }
   .blocked li.current .node,
   .blocked li.current {
@@ -106,6 +114,7 @@
       transform: scale(0.8);
       opacity: 0.9;
     }
+    30%,
     to {
       transform: scale(1.5);
       opacity: 0;
