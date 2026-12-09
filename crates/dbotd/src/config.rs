@@ -7,6 +7,8 @@ use serde::{Deserialize, Deserializer};
 
 /// Bundled fake worker (canned results, no model): `impl_agent = "fake"`.
 pub const FAKE_WORKER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/fake-worker.sh");
+/// Bundled fake lead: turns a chat message into `dbot mission create`.
+pub const FAKE_LEAD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/fake-lead.sh");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -49,6 +51,13 @@ pub struct Config {
     pub impl_agent: Box<str>,
     pub review_agent: Box<str>,
     pub ring_bytes: usize,
+    /// Seconds a lead turn may run before its process group is killed.
+    pub lead_timeout_secs: u64,
+    /// Replaces the real lead agents (tests, the fake lead); the chat message is appended
+    /// as its last argument.
+    pub lead_cmd: Option<Vec<Box<str>>>,
+    /// Prints the usage JSON (`omp usage -j`).
+    pub usage_cmd: Vec<Box<str>>,
     #[serde(deserialize_with = "agents")]
     pub agents: Vec<Agent>,
 }
@@ -65,6 +74,9 @@ impl Default for Config {
             impl_agent: "omp".into(),
             review_agent: "codex".into(),
             ring_bytes: 65536,
+            lead_timeout_secs: 600,
+            lead_cmd: None,
+            usage_cmd: argv(&["omp", "usage", "-j"]),
             agents: default_agents(),
         }
     }
@@ -164,10 +176,16 @@ impl Config {
         Some(oneshot.unwrap_or(&a.cmd)).filter(|c| !c.is_empty())
     }
 
-    /// Both agents become the bundled fake worker.
+    /// Workers and the lead all become the bundled fakes.
     pub fn use_fake(&mut self) {
         self.impl_agent = "fake".into();
         self.review_agent = "fake".into();
+        self.use_fake_lead();
+    }
+
+    /// Only the lead becomes the bundled fake (`DBOT_FAKE_LEAD=1`).
+    pub fn use_fake_lead(&mut self) {
+        self.lead_cmd = Some(vec!["sh".into(), FAKE_LEAD.into()]);
     }
 
     /// Both agents must exist with a command, before any mission depends on them.
@@ -191,11 +209,14 @@ impl Config {
 /// Missing file = defaults. A file that does not parse is an error: falling back to the
 /// defaults would run the real agents with approvals off.
 pub fn load(path: &Path) -> Result<Config, String> {
-    let cfg: Config = match std::fs::read_to_string(path) {
+    let mut cfg: Config = match std::fs::read_to_string(path) {
         Ok(s) => toml::from_str(&s).map_err(|e| format!("{}: {e}", path.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
+    if std::env::var_os("DBOT_FAKE_LEAD").is_some_and(|v| v == "1") {
+        cfg.use_fake_lead();
+    }
     cfg.validate()
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(cfg)

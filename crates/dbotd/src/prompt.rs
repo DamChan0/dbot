@@ -17,6 +17,9 @@ pub struct PromptCtx<'a> {
     pub round: u8,
     /// Ready-made sections (with headings): QA findings, a rejected plan and its feedback.
     pub feedback: &'a str,
+    /// The workspace's notes and files every worker should read first.
+    pub notes: &'a str,
+    pub context_files: &'a [Box<str>],
 }
 
 fn template(role: Role) -> &'static str {
@@ -39,6 +42,18 @@ pub fn render(role: Role, ctx: &PromptCtx<'_>, out: &mut String) {
         "\n## Mission\nTitle: {}\nWorking directory: {}\nRound: {}\n",
         ctx.title, ctx.cwd, ctx.round
     );
+    if !ctx.notes.is_empty() || !ctx.context_files.is_empty() {
+        out.push_str("\n## Context\n");
+        if !ctx.notes.is_empty() {
+            let _ = writeln!(out, "Workspace notes:\n{}", ctx.notes);
+        }
+        if !ctx.context_files.is_empty() {
+            out.push_str("Read these files first:\n");
+            for f in ctx.context_files {
+                let _ = writeln!(out, "- {f}");
+            }
+        }
+    }
     if !ctx.prior.is_empty() {
         let _ = write!(out, "\n## Earlier phases\n{}\n", ctx.prior);
     }
@@ -134,6 +149,8 @@ mod tests {
             prior: "plan summary",
             round: 1,
             feedback: "## QA findings to fix\ntests fail in api\n",
+            notes: "",
+            context_files: &[],
         }
     }
 
@@ -166,6 +183,24 @@ mod tests {
         assert!(out.contains("src/api.rs") && out.contains("src/lib.rs"));
         assert!(!out.contains("ui/app.tsx"));
         assert!(out.contains("tests fail in api"));
+    }
+
+    #[test]
+    fn workspace_context_is_listed_only_when_present() {
+        let s = slices();
+        let mut out = String::new();
+        render(Role::Impl, &ctx(&s, Some((0, &s[0]))), &mut out);
+        assert!(!out.contains("## Context"));
+        out.clear();
+        let files = ["/repo/DESIGN.md".into()];
+        let c = PromptCtx {
+            notes: "use tabs",
+            context_files: &files,
+            ..ctx(&s, None)
+        };
+        render(Role::Impl, &c, &mut out);
+        assert!(out.contains("## Context") && out.contains("use tabs"));
+        assert!(out.contains("Read these files first:\n- /repo/DESIGN.md"));
     }
 
     #[test]

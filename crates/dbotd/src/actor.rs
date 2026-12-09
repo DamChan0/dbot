@@ -2,6 +2,7 @@
 //! connections reach it only through channels (current_thread runtime, no shared locks).
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -13,27 +14,33 @@ use std::time::{Duration, Instant};
 use dbot_core::mission::{Effect, Input, Mission, Policy, TaskInfo};
 use dbot_core::{
     BackendKind, Event, MissionId, Phase, ResultStatus, Role, SessionId, Slice, TaskId, TaskStatus,
-    WorkerResult,
+    WorkerResult, WsId,
 };
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::json;
 use smallvec::SmallVec;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
+use crate::backend::pty::kill_group;
 use crate::backend::{Backend, BackendMsg, SpawnSpec};
 use crate::config::{Config, TimeoutAction};
 use crate::ipc::{self, Call, Reply, Req};
+use crate::lead::{self, Done, Outcome};
 use crate::paths::Paths;
 use crate::prompt::{self, PromptCtx};
 use crate::store::Store;
+use crate::usage;
 use crate::watch::{self, WatchMsg};
+use crate::workspace::{self, ChatMsg, LeadAgent, Workspace};
 
 /// Longest accepted mission title (it is copied into every prompt).
 const MAX_TITLE: usize = 16 * 1024;
 /// Times a worker is asked to rewrite an unparseable result.json before its task fails.
 const MAX_REWRITES: u8 = 2;
+/// Longest accepted chat message or workspace notes.
+const MAX_TEXT: usize = 64 * 1024;
 
 /// Builds the current_thread runtime and runs the daemon until it fails or is signalled.
 pub fn run_blocking(cfg: Config, paths: Paths) -> io::Result<()> {
@@ -54,9 +61,11 @@ pub async fn run(cfg: Config, paths: Paths) -> io::Result<()> {
     let _watcher = watch::spawn_watcher(paths.state.clone(), watch_tx).map_err(io::Error::other)?;
     let (backend_tx, mut backend_rx) = mpsc::channel(256);
     let (call_tx, mut call_rx) = mpsc::channel::<Call>(32);
+    let (lead_tx, mut lead_rx) = mpsc::channel(8);
+    let (usage_tx, mut usage_rx) = mpsc::channel(1);
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
-    let mut actor = Actor::new(cfg, paths, backend_tx)?;
+    let mut actor = Actor::new(cfg, paths, backend_tx, lead_tx, usage_tx)?;
     eprintln!(
         "dbotd: listening on {} (backend {:?}, impl agent {}, review agent {}, {} missions restored)",
         actor.paths.socket.display(),
@@ -77,11 +86,14 @@ pub async fn run(cfg: Config, paths: Paths) -> io::Result<()> {
             Some(c) = call_rx.recv() => actor.call(c).await,
             Some(w) = watch_rx.recv() => actor.watch(w).await,
             Some(b) = backend_rx.recv() => actor.backend_msg(b).await,
+            Some(d) = lead_rx.recv() => actor.lead_done(d),
+            Some(r) = usage_rx.recv() => actor.usage_done(r),
             _ = tick.tick() => actor.check_timeouts().await,
             _ = term.recv() => break,
             _ = int.recv() => break,
         }
     }
+    actor.kill_leads();
     eprintln!("dbotd: stopping on signal");
     let _ = fs::remove_file(&actor.paths.socket);
     Ok(())
@@ -124,6 +136,7 @@ fn blocked(msg: String) -> WorkerResult {
 struct Snapshot<'a> {
     backend: BackendKind,
     missions: &'a [Mission],
+    workspaces: &'a [WsState],
 }
 
 #[derive(Serialize)]
@@ -135,6 +148,41 @@ struct Envelope<'a> {
     slices: Option<&'a [Slice]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ui_change: Option<bool>,
+}
+
+struct Turn {
+    pid: u32,
+    /// `chat_stop` killed it: the exit is not a failure.
+    stopped: bool,
+    /// First mission the lead created during this turn; attached to its reply.
+    mission: Option<MissionId>,
+    /// New claude session id, stored once the turn succeeded.
+    claude_id: Option<String>,
+}
+
+struct WsState {
+    cfg: Workspace,
+    turn: Option<Turn>,
+    /// Messages waiting for the running turn; only their text is kept (history is on disk).
+    queue: VecDeque<Box<str>>,
+}
+
+impl Serialize for WsState {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct View<'a> {
+            #[serde(flatten)]
+            ws: &'a Workspace,
+            busy: bool,
+            queued: usize,
+        }
+        View {
+            ws: &self.cfg,
+            busy: self.turn.is_some(),
+            queued: self.queue.len(),
+        }
+        .serialize(s)
+    }
 }
 
 /// Subscribers get at most one `{"activity":<session>}` line per session per period.
@@ -163,10 +211,26 @@ struct Actor {
     rewrites: SmallVec<[(TaskId, u8); 2]>,
     /// Problems stopping sessions during the current request (cancel reports them).
     warnings: Vec<String>,
+    /// Sorted by id.
+    workspaces: Vec<WsState>,
+    next_ws: u32,
+    lead_tx: mpsc::Sender<Done>,
+    /// `$PATH` for lead turns when a `dbot` binary sits next to this one.
+    lead_path: Option<OsString>,
+    usage_tx: mpsc::Sender<Result<Vec<usage::Item>, String>>,
+    /// Requests waiting for the one usage fetch in flight.
+    usage_waiters: Vec<oneshot::Sender<Reply>>,
+    usage_cache: Option<(Instant, String)>,
 }
 
 impl Actor {
-    fn new(cfg: Config, paths: Paths, backend_tx: mpsc::Sender<BackendMsg>) -> io::Result<Self> {
+    fn new(
+        cfg: Config,
+        paths: Paths,
+        backend_tx: mpsc::Sender<BackendMsg>,
+        lead_tx: mpsc::Sender<Done>,
+        usage_tx: mpsc::Sender<Result<Vec<usage::Item>, String>>,
+    ) -> io::Result<Self> {
         let policy = cfg.policy();
         let mut backend = Backend::detect(&cfg, &paths);
         let mut missions = Vec::new();
@@ -187,6 +251,22 @@ impl Actor {
             }
             missions.push(m);
         }
+        let workspaces: Vec<WsState> = workspace::load_all(&paths)?
+            .into_iter()
+            .map(|cfg| WsState {
+                cfg,
+                turn: None,
+                queue: VecDeque::new(),
+            })
+            .collect();
+        // Ids are never reused, even after the newest workspace was deleted: missions
+        // keep pointing at it.
+        let next_ws = workspaces
+            .iter()
+            .map(|w| w.cfg.id.0)
+            .chain(missions.iter().filter_map(|m| m.workspace.map(|w| w.0)))
+            .max()
+            .map_or(0, |n| n + 1);
         Ok(Actor {
             backend,
             store: Store::new(&paths),
@@ -204,6 +284,13 @@ impl Actor {
             effects: Vec::new(),
             rewrites: SmallVec::new(),
             warnings: Vec::new(),
+            workspaces,
+            next_ws,
+            lead_tx,
+            lead_path: lead_path(),
+            usage_tx,
+            usage_waiters: Vec::new(),
+            usage_cache: None,
         })
     }
 
@@ -249,6 +336,7 @@ impl Actor {
         if let Err(e) = self.store.append(m, ev) {
             eprintln!("dbotd: mission {m}: event log write failed: {e}");
         }
+        self.note_mission(m, ev);
         if self.subs.is_empty() {
             return;
         }
@@ -406,6 +494,14 @@ impl Actor {
         let dir = self.paths.task_dir(m, task);
         let prompt_file = dir.join("prompt.md");
         let mission = &self.missions[i];
+        let (notes, context_files) =
+            mission
+                .workspace
+                .and_then(|w| self.ws_idx(w).ok())
+                .map_or(("", &[][..]), |k| {
+                    let w = &self.workspaces[k].cfg;
+                    (&*w.notes, &w.context_files[..])
+                });
         let (mut prior, mut feedback) = (String::new(), String::new());
         context(mission, role, slice, &mut prior, &mut feedback);
         let mut text = String::with_capacity(4096);
@@ -420,6 +516,8 @@ impl Actor {
                 prior: &prior,
                 round: mission.round,
                 feedback: &feedback,
+                notes,
+                context_files,
             },
             &mut text,
         );
@@ -627,11 +725,15 @@ impl Actor {
         serde_json::to_string(&Snapshot {
             backend: self.backend.kind(),
             missions: &self.missions,
+            workspaces: &self.workspaces,
         })
         .unwrap_or_else(ipc::error_line)
     }
 
     async fn call(&mut self, Call { req, reply }: Call) {
+        if let Req::Usage { refresh } = req {
+            return self.usage(refresh, reply);
+        }
         let r = if let Req::Subscribe = req {
             let (tx, rx) = mpsc::channel(256);
             self.subs.push(tx);
@@ -650,6 +752,7 @@ impl Actor {
                 title,
                 cwd,
                 isolate,
+                workspace,
             } => {
                 if isolate {
                     return Err("isolate is not supported yet".into());
@@ -663,6 +766,14 @@ impl Actor {
                         MAX_TITLE / 1024
                     ));
                 }
+                let wi = workspace.map(|w| self.ws_idx(w)).transpose()?;
+                let cwd = match (cwd, wi) {
+                    (Some(c), _) => c,
+                    (None, Some(k)) => self.workspaces[k].cfg.cwd.clone(),
+                    (None, None) => {
+                        return Err("cwd is required (or a workspace to take it from)".into());
+                    }
+                };
                 let id = MissionId(self.missions.last().map_or(0, |m| m.id.0 + 1));
                 if id.0 > MissionId::MAX {
                     return Err("mission id space exhausted".into());
@@ -678,11 +789,49 @@ impl Actor {
                 fs::create_dir_all(self.paths.mission_dir(id).join("tasks"))
                     .map_err(|e| e.to_string())?;
                 self.missions.push(Mission::new(id, self.policy));
-                self.emit(id, Event::MissionCreated { id, title, cwd });
+                self.emit(
+                    id,
+                    Event::MissionCreated {
+                        id,
+                        title,
+                        cwd,
+                        workspace,
+                    },
+                );
+                // A mission the lead creates during its turn is attached to its reply.
+                if let Some(k) = wi
+                    && let Some(t) = self.workspaces[k].turn.as_mut()
+                    && t.mission.is_none()
+                {
+                    t.mission = Some(id);
+                }
                 self.inputs.push_back((id, Input::Start));
                 self.pump().await;
                 Ok(json!({ "ok": true, "mission": id }).to_string())
             }
+            Req::WsCreate {
+                name,
+                cwd,
+                branch,
+                notes,
+                context_files,
+                lead_agent,
+            } => {
+                self.ws_create(name, cwd, branch, notes, context_files, lead_agent)
+                    .await
+            }
+            Req::WsUpdate {
+                id,
+                name,
+                notes,
+                context_files,
+                lead_agent,
+            } => self.ws_update(id, name, notes, context_files, lead_agent),
+            Req::WsDelete { id } => self.ws_delete(id),
+            Req::Chat { workspace, text } => self.chat(workspace, &text),
+            Req::ChatStop { workspace } => self.chat_stop(workspace),
+            Req::ChatHistory { workspace, limit } => self.chat_history(workspace, limit),
+            Req::Usage { .. } => unreachable!("answered in call()"),
             Req::Snapshot | Req::Subscribe => Ok(self.snapshot()),
             Req::Approve { mission } | Req::Reject { mission, .. }
                 if self.mission(mission)?.phase != Phase::PlanReview =>
@@ -859,5 +1008,430 @@ fn context(m: &Mission, role: Role, slice: Option<u16>, prior: &mut String, feed
             }
         }
         _ => {}
+    }
+}
+
+/// `s` cut to at most `max` bytes on a character boundary, with an ellipsis when cut.
+fn clip(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut n = max;
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    format!("{}…", &s[..n])
+}
+
+fn kill_turn(t: &Turn) {
+    // pid 0 would be our own process group.
+    if t.pid > 0 {
+        let _ = kill_group(t.pid as i32, libc::SIGKILL);
+    }
+}
+
+/// `$PATH` with the directory of this binary first, when the `dbot` CLI sits there (dev
+/// builds, side-by-side installs): the lead calls `dbot` by name.
+fn lead_path() -> Option<OsString> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    if !dir.join("dbot").is_file() {
+        return None;
+    }
+    let rest = std::env::var_os("PATH").unwrap_or_default();
+    std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&rest))).ok()
+}
+
+fn name_ok(n: &str) -> Result<&str, String> {
+    let n = n.trim();
+    if n.is_empty() || n.len() > 200 {
+        return Err("the workspace name must be 1-200 bytes".into());
+    }
+    Ok(n)
+}
+
+fn text_ok(t: &str, what: &str) -> Result<(), String> {
+    if t.len() > MAX_TEXT {
+        return Err(format!("{what} is longer than {} KiB", MAX_TEXT / 1024));
+    }
+    Ok(())
+}
+
+impl Actor {
+    fn ws_idx(&self, w: WsId) -> Result<usize, String> {
+        self.workspaces
+            .binary_search_by_key(&w, |x| x.cfg.id)
+            .map_err(|_| format!("no workspace {w}"))
+    }
+
+    fn ws_changed(&mut self, i: usize) {
+        if self.subs.is_empty() {
+            return;
+        }
+        let line = json!({ "t": "WorkspaceChanged", "workspace": &self.workspaces[i] });
+        self.broadcast(line.to_string().into());
+    }
+
+    fn lead_busy(&mut self, i: usize) {
+        if self.subs.is_empty() {
+            return;
+        }
+        let w = &self.workspaces[i];
+        let line = json!({
+            "t": "LeadBusy",
+            "workspace": w.cfg.id,
+            "busy": w.turn.is_some(),
+            "queued": w.queue.len(),
+        });
+        self.broadcast(line.to_string().into());
+    }
+
+    /// Appends to the workspace's chat.jsonl and tells subscribers.
+    fn chat_line(&mut self, ws: WsId, role: &str, text: &str, mission: Option<MissionId>) {
+        let msg = ChatMsg {
+            ts: workspace::now_ms(),
+            role,
+            text,
+            mission,
+        };
+        if let Err(e) = workspace::append_chat(&self.paths, ws, &msg) {
+            eprintln!("dbotd: workspace {ws}: chat log write failed: {e}");
+        }
+        if !self.subs.is_empty() {
+            let line = json!({ "t": "Chat", "workspace": ws, "msg": msg });
+            self.broadcast(line.to_string().into());
+        }
+    }
+
+    /// Phase changes of a workspace's missions show up in its chat as system lines.
+    fn note_mission(&mut self, m: MissionId, ev: &Event) {
+        let Ok(mi) = self.mission(m) else { return };
+        let Some(ws) = mi.workspace else { return };
+        if self.ws_idx(ws).is_err() {
+            return;
+        }
+        let text = match ev {
+            Event::PhaseEntered {
+                phase: Phase::PlanReview,
+                ..
+            } => "계획 승인 대기".to_owned(),
+            Event::PhaseEntered {
+                phase: Phase::Done, ..
+            } => "완료".to_owned(),
+            Event::PhaseEntered {
+                phase: Phase::Blocked,
+                ..
+            } => {
+                let why = mi
+                    .tasks
+                    .iter()
+                    .rev()
+                    .filter(|t| matches!(t.status, TaskStatus::Failed | TaskStatus::Blocked))
+                    .find_map(|t| t.result.as_ref())
+                    .map_or("", |r| &r.summary);
+                format!("막힘 — {}", clip(why, 200))
+            }
+            Event::Cancelled { .. } => "취소됨".to_owned(),
+            Event::AskRaised { question, .. } => format!("질문 — {}", clip(question, 200)),
+            _ => return,
+        };
+        self.chat_line(ws, "system", &format!("mission m{m}: {text}"), Some(m));
+    }
+
+    async fn ws_create(
+        &mut self,
+        name: Box<str>,
+        cwd: Box<str>,
+        branch: Option<Box<str>>,
+        notes: Box<str>,
+        context_files: Vec<Box<str>>,
+        lead_agent: Option<LeadAgent>,
+    ) -> Result<String, String> {
+        let name = name_ok(&name)?;
+        text_ok(&notes, "the notes")?;
+        let dir = Path::new(&*cwd);
+        if !dir.is_absolute() || !dir.is_dir() {
+            return Err(format!(
+                "cwd {cwd:?} is not an absolute path to an existing directory"
+            ));
+        }
+        let id = WsId(self.next_ws);
+        let (cwd, repo, branch) = match branch.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            // Blocks the actor for the length of `git worktree add`.
+            Some(b) => {
+                let p = workspace::make_worktree(&self.paths, id, &cwd, b).await?;
+                (p.to_string_lossy().into(), Some(cwd), Some(b.into()))
+            }
+            None => (cwd, None, None),
+        };
+        let cfg = Workspace {
+            id,
+            name: name.into(),
+            cwd,
+            repo,
+            branch,
+            notes,
+            context_files,
+            lead_agent: lead_agent.unwrap_or_default(),
+        };
+        workspace::save(&self.paths, &cfg)
+            .map_err(|e| format!("cannot save the workspace: {e}"))?;
+        self.next_ws += 1;
+        self.workspaces.push(WsState {
+            cfg,
+            turn: None,
+            queue: VecDeque::new(),
+        });
+        let i = self.workspaces.len() - 1;
+        self.ws_changed(i);
+        Ok(json!({ "ok": true, "workspace": &self.workspaces[i] }).to_string())
+    }
+
+    fn ws_update(
+        &mut self,
+        id: WsId,
+        name: Option<Box<str>>,
+        notes: Option<Box<str>>,
+        context_files: Option<Vec<Box<str>>>,
+        lead_agent: Option<LeadAgent>,
+    ) -> Result<String, String> {
+        let i = self.ws_idx(id)?;
+        let mut cfg = self.workspaces[i].cfg.clone();
+        if let Some(n) = name {
+            cfg.name = name_ok(&n)?.into();
+        }
+        if let Some(n) = notes {
+            text_ok(&n, "the notes")?;
+            cfg.notes = n;
+        }
+        if let Some(f) = context_files {
+            cfg.context_files = f;
+        }
+        if let Some(a) = lead_agent {
+            cfg.lead_agent = a;
+        }
+        workspace::save(&self.paths, &cfg)
+            .map_err(|e| format!("cannot save the workspace: {e}"))?;
+        self.workspaces[i].cfg = cfg;
+        self.ws_changed(i);
+        Ok(json!({ "ok": true, "workspace": &self.workspaces[i] }).to_string())
+    }
+
+    /// Removes the workspace's chat and lead session, never its folder or worktree.
+    fn ws_delete(&mut self, id: WsId) -> Result<String, String> {
+        let i = self.ws_idx(id)?;
+        if let Some(m) = self
+            .missions
+            .iter()
+            .find(|m| m.workspace == Some(id) && !m.phase.is_terminal())
+        {
+            return Err(format!(
+                "workspace {id} has a running mission (m{}); cancel it first",
+                m.id
+            ));
+        }
+        let w = self.workspaces.remove(i);
+        if let Some(t) = &w.turn {
+            kill_turn(t);
+        }
+        let _ = fs::remove_dir_all(self.paths.ws_dir(id));
+        self.broadcast(
+            json!({ "t": "WorkspaceDeleted", "id": id })
+                .to_string()
+                .into(),
+        );
+        let note = match &w.cfg.repo {
+            Some(repo) => format!(
+                "workspace {id} removed; its worktree is kept at {} (remove it with `git -C {repo} worktree remove`)",
+                w.cfg.cwd
+            ),
+            None => format!("workspace {id} removed; {} is untouched", w.cfg.cwd),
+        };
+        Ok(json!({ "ok": true, "note": note }).to_string())
+    }
+
+    /// Starts a lead turn for `msg` if idle, else queues it (at most `MAX_QUEUE`).
+    fn chat(&mut self, ws: WsId, text: &str) -> Result<String, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("the message is empty".into());
+        }
+        text_ok(text, "the message")?;
+        let i = self.ws_idx(ws)?;
+        let w = &mut self.workspaces[i];
+        if w.turn.is_some() {
+            if w.queue.len() >= lead::MAX_QUEUE {
+                return Err(format!(
+                    "the lead is busy and {} messages are already waiting",
+                    lead::MAX_QUEUE
+                ));
+            }
+            w.queue.push_back(text.into());
+            let queued = w.queue.len();
+            self.chat_line(ws, "user", text, None);
+            self.lead_busy(i);
+            return Ok(json!({ "ok": true, "queued": queued }).to_string());
+        }
+        self.chat_line(ws, "user", text, None);
+        if let Err(e) = self.start_turn(i, text) {
+            self.chat_line(ws, "system", &format!("lead 시작 실패: {e}"), None);
+            return Err(e);
+        }
+        Ok(json!({ "ok": true, "queued": 0 }).to_string())
+    }
+
+    /// Kills the running turn; queued messages still run after it.
+    fn chat_stop(&mut self, ws: WsId) -> Result<String, String> {
+        let i = self.ws_idx(ws)?;
+        if let Some(t) = &mut self.workspaces[i].turn {
+            t.stopped = true;
+            kill_turn(t);
+        }
+        Ok(json!({ "ok": true }).to_string())
+    }
+
+    fn chat_history(&self, ws: WsId, limit: Option<usize>) -> Result<String, String> {
+        self.ws_idx(ws)?;
+        let lines = workspace::history(&self.paths, ws, limit.unwrap_or(200).min(500))
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "{{\"ok\":true,\"messages\":[{}]}}",
+            lines.join(",")
+        ))
+    }
+
+    /// The workspace's missions for the lead's brief, newest first.
+    fn missions_text(&self, ws: WsId) -> String {
+        let mut s = String::new();
+        for m in self
+            .missions
+            .iter()
+            .rev()
+            .filter(|m| m.workspace == Some(ws))
+            .take(20)
+        {
+            let _ = writeln!(s, "m{} [{:?}] {}", m.id, m.phase, clip(&m.title, 100));
+        }
+        s
+    }
+
+    /// Spawns one lead turn for `msg`; the workspace must be idle.
+    fn start_turn(&mut self, i: usize, msg: &str) -> Result<(), String> {
+        let ws = self.workspaces[i].cfg.clone();
+        let lead_dir = self.paths.ws_dir(ws.id).join("lead");
+        let io = |e: io::Error| format!("lead dir {}: {e}", lead_dir.display());
+        fs::create_dir_all(&lead_dir).map_err(io)?;
+        let brief = lead::brief(&ws, &self.missions_text(ws.id));
+        fs::write(lead_dir.join("brief.md"), &brief).map_err(io)?;
+        let history = if ws.lead_agent == LeadAgent::Codex && self.cfg.lead_cmd.is_none() {
+            workspace::history(&self.paths, ws.id, 21).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let cmd = lead::command(&self.cfg, &ws, &lead_dir, &brief, &history, msg)
+            .map_err(|e| e.to_string())?;
+        let mut env: Vec<(&str, OsString)> = vec![("DBOT_WORKSPACE", ws.id.to_string().into())];
+        if let Some(p) = &self.lead_path {
+            env.push(("PATH", p.clone()));
+        }
+        let stderr = lead_dir.join("stderr.log");
+        let child = lead::spawn(&cmd.argv, Path::new(&*ws.cwd), &env, &stderr)
+            .map_err(|e| format!("cannot start `{}`: {e}", cmd.argv[0]))?;
+        let pid = child.id().unwrap_or(0);
+        let limit = Duration::from_secs(self.cfg.lead_timeout_secs);
+        tokio::task::spawn_local(lead::collect(
+            child,
+            ws.id,
+            limit,
+            stderr,
+            self.lead_tx.clone(),
+        ));
+        self.workspaces[i].turn = Some(Turn {
+            pid,
+            stopped: false,
+            mission: None,
+            claude_id: cmd.new_claude_id,
+        });
+        self.lead_busy(i);
+        Ok(())
+    }
+
+    fn lead_done(&mut self, d: Done) {
+        let ws = d.ws;
+        let Ok(i) = self.ws_idx(ws) else { return };
+        let Some(turn) = self.workspaces[i].turn.take_if(|t| t.pid == d.pid) else {
+            return;
+        };
+        match d.outcome {
+            Outcome::Reply(text) => {
+                if let Some(id) = &turn.claude_id
+                    && let Err(e) = fs::write(self.paths.ws_dir(ws).join("lead/claude.id"), id)
+                {
+                    eprintln!("dbotd: workspace {ws}: cannot save the claude session id: {e}");
+                }
+                let text = if text.is_empty() {
+                    "(빈 응답)"
+                } else {
+                    text.as_str()
+                };
+                self.chat_line(ws, "lead", text, turn.mission);
+            }
+            Outcome::Failed(_) if turn.stopped => self.chat_line(ws, "system", "중단됨", None),
+            Outcome::Failed(e) => self.chat_line(ws, "system", &format!("lead 실패: {e}"), None),
+            Outcome::Timeout => {
+                let msg = format!("lead 시간 초과 ({}초), 중단됨", self.cfg.lead_timeout_secs);
+                self.chat_line(ws, "system", &msg, None);
+            }
+        }
+        // Next queued message; one that cannot start is reported and skipped.
+        while let Some(next) = self.workspaces[i].queue.pop_front() {
+            match self.start_turn(i, &next) {
+                Ok(()) => return,
+                Err(e) => self.chat_line(ws, "system", &format!("lead 시작 실패: {e}"), None),
+            }
+        }
+        self.lead_busy(i);
+    }
+
+    fn kill_leads(&self) {
+        self.workspaces
+            .iter()
+            .filter_map(|w| w.turn.as_ref())
+            .for_each(kill_turn);
+    }
+
+    /// Cached for `usage::CACHE_SECS`; concurrent requests share one fetch. The reply is
+    /// sent when the fetch ends, so the actor never waits on `omp`.
+    fn usage(&mut self, refresh: bool, reply: oneshot::Sender<Reply>) {
+        if !refresh
+            && let Some((at, line)) = &self.usage_cache
+            && at.elapsed() < Duration::from_secs(usage::CACHE_SECS)
+        {
+            let _ = reply.send(Reply::Line(line.clone()));
+            return;
+        }
+        self.usage_waiters.push(reply);
+        if self.usage_waiters.len() == 1 {
+            let argv = self.cfg.usage_cmd.clone();
+            let tx = self.usage_tx.clone();
+            tokio::task::spawn_local(async move {
+                let _ = tx.send(usage::fetch(&argv).await).await;
+            });
+        }
+    }
+
+    fn usage_done(&mut self, r: Result<Vec<usage::Item>, String>) {
+        let line = match r {
+            Ok(items) => {
+                let line = json!({ "ok": true, "fetched_at": workspace::now_ms(), "items": items })
+                    .to_string();
+                self.usage_cache = Some((Instant::now(), line.clone()));
+                line
+            }
+            // Not cached: the next request tries again.
+            Err(e) => ipc::error_line(e),
+        };
+        for w in self.usage_waiters.drain(..) {
+            let _ = w.send(Reply::Line(line.clone()));
+        }
     }
 }

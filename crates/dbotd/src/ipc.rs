@@ -1,24 +1,72 @@
 //! Line-delimited JSON over a Unix socket. Each connection task parses requests and
 //! forwards them to the actor; it never touches mission state itself.
-
 use std::rc::Rc;
 
-use dbot_core::{MissionId, SessionId, TaskId};
+use dbot_core::{MissionId, SessionId, TaskId, WsId};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
+
+use crate::workspace::LeadAgent;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Req {
     Create {
         title: Box<str>,
-        /// Absolute path of an existing directory; workers run there.
-        cwd: Box<str>,
+        /// Absolute path of an existing directory; workers run there. Defaults to the
+        /// workspace's folder.
+        cwd: Option<Box<str>>,
         /// Not implemented; `true` is refused rather than silently ignored.
         #[serde(default)]
         isolate: bool,
+        /// The workspace this mission belongs to (`w0`).
+        workspace: Option<WsId>,
+    },
+    #[serde(rename = "ws_create")]
+    WsCreate {
+        name: Box<str>,
+        cwd: Box<str>,
+        /// Branch for a new git worktree of `cwd` (made when it does not exist yet).
+        branch: Option<Box<str>>,
+        #[serde(default)]
+        notes: Box<str>,
+        #[serde(default)]
+        context_files: Vec<Box<str>>,
+        lead_agent: Option<LeadAgent>,
+    },
+    #[serde(rename = "ws_update")]
+    WsUpdate {
+        id: WsId,
+        name: Option<Box<str>>,
+        notes: Option<Box<str>>,
+        context_files: Option<Vec<Box<str>>>,
+        lead_agent: Option<LeadAgent>,
+    },
+    #[serde(rename = "ws_delete")]
+    WsDelete {
+        id: WsId,
+    },
+    /// One message to the workspace's lead.
+    Chat {
+        workspace: WsId,
+        text: Box<str>,
+    },
+    #[serde(rename = "chat_stop")]
+    ChatStop {
+        workspace: WsId,
+    },
+    #[serde(rename = "chat_history")]
+    ChatHistory {
+        workspace: WsId,
+        /// At most 500; default 200.
+        limit: Option<usize>,
+    },
+    /// AI usage limits (`omp usage -j`), cached; `refresh` bypasses the cache.
+    Usage {
+        #[serde(default)]
+        refresh: bool,
     },
     Snapshot,
     /// Snapshot once, then one event line per change.

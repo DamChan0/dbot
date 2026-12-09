@@ -38,7 +38,7 @@ fn other(e: impl std::fmt::Display) -> io::Error {
 
 /// Signals the whole process group, so children of the worker (shells, test runners,
 /// background jobs) go too. Processes that `setsid` themselves away are out of reach.
-fn kill_group(pid: i32, sig: i32) -> io::Result<()> {
+pub fn kill_group(pid: i32, sig: i32) -> io::Result<()> {
     // SAFETY: plain syscall on a pid we spawned; no memory is shared.
     if unsafe { libc::killpg(pid, sig) } == 0 {
         return Ok(());

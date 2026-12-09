@@ -1,7 +1,7 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use dbot_core::{MissionId, TaskId};
+use dbot_core::{MissionId, TaskId, WsId};
 
 #[derive(Clone, Debug)]
 pub struct Paths {
@@ -11,6 +11,8 @@ pub struct Paths {
     pub socket: PathBuf,
     /// `$XDG_CONFIG_HOME/dbot/config.toml`.
     pub config: PathBuf,
+    /// `$XDG_DATA_HOME/dbot`: git worktrees made for workspaces.
+    pub data: PathBuf,
 }
 
 fn xdg(var: &str, home: &Path, fallback: &str) -> PathBuf {
@@ -29,10 +31,12 @@ impl Paths {
             _ => state.join("dbot.sock"),
         };
         let config = xdg("XDG_CONFIG_HOME", &home, ".config").join("dbot/config.toml");
+        let data = xdg("XDG_DATA_HOME", &home, ".local/share").join("dbot");
         Paths {
             state,
             socket,
             config,
+            data,
         }
     }
 
@@ -42,7 +46,20 @@ impl Paths {
             state: root.join("state"),
             socket: root.join("dbot.sock"),
             config: root.join("config.toml"),
+            data: root.join("data"),
         }
+    }
+
+    pub fn workspaces(&self) -> PathBuf {
+        self.state.join("workspaces")
+    }
+
+    pub fn ws_dir(&self, w: WsId) -> PathBuf {
+        self.workspaces().join(w.to_string())
+    }
+
+    pub fn worktrees(&self) -> PathBuf {
+        self.data.join("worktrees")
     }
 
     pub fn missions(&self) -> PathBuf {
