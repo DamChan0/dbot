@@ -1,0 +1,142 @@
+{
+  "models": [
+    {
+      "provider": "anthropic",
+      "kind": "chat",
+      "id": "claude-fable-5",
+      "selector": "anthropic/claude-fable-5",
+      "name": "Claude Fable 5",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "reasoning": true,
+      "thinking": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 10,
+        "output": 50,
+        "cacheRead": 1,
+        "cacheWrite": 12.5
+      },
+      "pricingStatus": "fixed",
+      "compat": null
+    },
+    {
+      "provider": "anthropic",
+      "kind": "chat",
+      "id": "claude-fable-5-1",
+      "selector": "anthropic/claude-fable-5-1",
+      "name": "Claude Fable 5.1",
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "reasoning": true,
+      "thinking": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 10,
+        "output": 50,
+        "cacheRead": 0.25,
+        "cacheWrite": 12.5
+      },
+      "pricingStatus": "fixed",
+      "compat": null
+    },
+    {
+      "provider": "nvidia",
+      "kind": "chat",
+      "id": "01-ai/yi-large",
+      "selector": "nvidia/01-ai/yi-large",
+      "name": "01-ai/yi-large",
+      "contextWindow": null,
+      "maxTokens": null,
+      "reasoning": false,
+      "thinking": null,
+      "input": [
+        "text"
+      ],
+      "cost": {
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "input": 0,
+        "output": 0
+      },
+      "pricingStatus": "unknown",
+      "compat": null
+    },
+    {
+      "provider": "nvidia",
+      "kind": "chat",
+      "id": "abacusai/dracarys-llama-3_1-70b-instruct",
+      "selector": "nvidia/abacusai/dracarys-llama-3_1-70b-instruct",
+      "name": "dracarys-llama-3.1-70b-instruct",
+      "contextWindow": 128000,
+      "maxTokens": 8192,
+      "reasoning": false,
+      "thinking": null,
+      "input": [
+        "text"
+      ],
+      "cost": {
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "input": 0,
+        "output": 0
+      },
+      "pricingStatus": "unknown",
+      "compat": null
+    },
+    {
+      "provider": "openai-codex",
+      "kind": "chat",
+      "id": "gpt-5.6-luna",
+      "selector": "openai-codex/gpt-5.6-luna",
+      "name": "GPT-5.6 Luna",
+      "contextWindow": 272000,
+      "maxTokens": 128000,
+      "reasoning": true,
+      "thinking": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "input": [
+        "text",
+        "image"
+      ],
+      "cost": {
+        "input": 0.2,
+        "output": 1.2,
+        "cacheRead": 0.02,
+        "cacheWrite": 0.25,
+        "longContext": {
+          "inputThreshold": 272000,
+          "input": 0.4,
+          "output": 1.8,
+          "cacheRead": 0.04,
+          "cacheWrite": 0.5
+        }
+      },
+      "pricingStatus": "fixed",
+      "compat": null
+    }
+  ]
+}

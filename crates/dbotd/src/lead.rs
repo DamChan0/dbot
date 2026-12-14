@@ -1,4 +1,4 @@
-//! The lead (팀장): one agent conversation per workspace. Each chat message is one
+//! The lead (BOT): one agent conversation per workspace. Each chat message is one
 //! non-interactive turn of that agent that continues the same conversation; the lead acts
 //! on missions only through the `dbot` CLI.
 
@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 
 use crate::backend::pty::kill_group;
 use crate::config::Config;
-use crate::workspace::{LeadAgent, Workspace};
+use crate::workspace::{Effort, LeadAgent, Workspace};
 
 /// Captured stdout per turn; the rest is drained and dropped.
 pub const MAX_OUT: u64 = 256 * 1024;
@@ -49,10 +49,12 @@ pub fn brief(ws: &Workspace, missions: &str) -> String {
     let mut s = String::with_capacity(2048);
     let _ = write!(
         s,
-        "You are the lead (팀장) of the Dbot workspace \"{name}\" ({id}). Reply to the user in Korean, tersely.\n\
+        "You are the lead (BOT) of the Dbot workspace \"{name}\" ({id}). Reply to the user in Korean, tersely.\n\
 For each message you decide: answer directly, ask back when the order is ambiguous, or turn it\n\
 into a mission. Create a mission only for real work. Never do the workers' job (editing code,\n\
-running builds) yourself, and never run `git push` or any deploy.\n\n\
+running builds) yourself, and never run `git push` or any deploy.\n\
+A message may end with a `첨부 파일:` list of absolute paths: read those files yourself (images\n\
+too) before you answer, and pass the paths on in the mission title when workers need them.\n\n\
 ## Workspace\nFolder: {cwd}\n",
         name = ws.name,
         id = ws.id,
@@ -127,6 +129,44 @@ fn full_prompt(brief: &str, history: &[String], msg: &str) -> String {
     p
 }
 
+/// The flags that select `model` (empty = the CLI's default) and `effort` on `cli`;
+/// nothing for a program that is not one of the three known CLIs.
+pub fn model_args(cli: &str, model: &str, effort: Effort) -> Vec<String> {
+    let (model_flag, effort_flag) = match cli {
+        "omp" => ("--model", "--thinking"),
+        "claude" => ("--model", "--effort"),
+        "codex" => ("-m", "-c"),
+        _ => return Vec::new(),
+    };
+    let mut a = Vec::new();
+    if !model.is_empty() {
+        a.extend([model_flag.to_owned(), model.to_owned()]);
+    }
+    if let Some(level) = effort.level() {
+        a.push(effort_flag.to_owned());
+        a.push(if cli == "codex" {
+            format!("model_reasoning_effort=\"{level}\"")
+        } else {
+            level.to_owned()
+        });
+    }
+    a
+}
+
+/// What a worker command of the workspace gets appended. Model names belong to one CLI,
+/// so the model applies only to workers that run the lead's CLI; the effort to all three.
+pub fn worker_args(cmd: &[Box<str>], ws: &Workspace) -> Vec<String> {
+    let cli = cmd
+        .first()
+        .map_or("", |c| c.rsplit('/').next().unwrap_or(c));
+    let model = if cli == ws.lead_agent.cli() {
+        &*ws.model
+    } else {
+        ""
+    };
+    model_args(cli, model, ws.effort)
+}
+
 /// The command for one turn. `history` is only used by codex. A configured `lead_cmd`
 /// (tests, the fake lead) replaces the real agents; the message is its last argument.
 pub fn command(
@@ -147,6 +187,7 @@ pub fn command(
         });
     }
     let mut new_claude_id = None;
+    let extra = model_args(ws.lead_agent.cli(), &ws.model, ws.effort);
     let argv = match ws.lead_agent {
         LeadAgent::Omp => {
             let mut a = vec![s("omp"), s("-p"), s("--auto-approve")];
@@ -154,6 +195,7 @@ pub fn command(
             if has_omp_session(lead_dir) {
                 a.push(s("-c"));
             }
+            a.extend(extra);
             a.extend([
                 s("--append-system-prompt"),
                 lead_dir.join("brief.md").display().to_string(),
@@ -178,20 +220,24 @@ pub fn command(
                     new_claude_id = Some(id);
                 }
             }
+            a.extend(extra);
             a.extend([s("--"), full_prompt(brief_text, &[], msg)]);
             a
         }
         // `codex exec resume --last` picks the newest session of the folder, which the
         // workers' own codex runs also write: unreliable, so every turn starts fresh and
         // gets the recent chat instead.
-        LeadAgent::Codex => vec![
-            s("codex"),
-            s("exec"),
-            s("--dangerously-bypass-approvals-and-sandbox"),
-            s("--skip-git-repo-check"),
-            s("--"),
-            full_prompt(brief_text, history, msg),
-        ],
+        LeadAgent::Codex => {
+            let mut a = vec![
+                s("codex"),
+                s("exec"),
+                s("--dangerously-bypass-approvals-and-sandbox"),
+                s("--skip-git-repo-check"),
+            ];
+            a.extend(extra);
+            a.extend([s("--"), full_prompt(brief_text, history, msg)]);
+            a
+        }
     };
     Ok(Cmd {
         argv,
@@ -293,6 +339,8 @@ mod tests {
             notes: "use tabs".into(),
             context_files: vec!["/tmp/x/NOTES.md".into()],
             lead_agent: agent,
+            model: "".into(),
+            effort: Effort::Auto,
         }
     }
 
@@ -307,6 +355,9 @@ mod tests {
             "use tabs",
             "/tmp/x/NOTES.md",
             "m3 \"fix\"",
+            "lead (BOT)",
+            "첨부 파일:",
+            "absolute paths",
             "--workspace w1",
             "dbot approve",
         ] {
@@ -343,5 +394,81 @@ mod tests {
         let c = command(&cfg, &ws(LeadAgent::Codex), dir.path(), "b", &hist, "now").unwrap();
         let prompt = c.argv.last().unwrap();
         assert!(prompt.contains("user: earlier question") && prompt.ends_with("now\n"));
+    }
+
+    #[test]
+    fn model_and_effort_go_before_the_separator() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::default();
+        for (agent, flags) in [
+            (LeadAgent::Omp, ["--model", "m1", "--thinking", "high"]),
+            (LeadAgent::Claude, ["--model", "m1", "--effort", "high"]),
+            (
+                LeadAgent::Codex,
+                ["-m", "m1", "-c", "model_reasoning_effort=\"high\""],
+            ),
+        ] {
+            let mut w = ws(agent);
+            let plain = command(&cfg, &w, dir.path(), "b", &[], "hi").unwrap().argv;
+            // Defaults add nothing.
+            assert!(!plain.iter().any(|x| flags[..3].contains(&x.as_str())));
+            w.model = "m1".into();
+            w.effort = Effort::High;
+            let a = command(&cfg, &w, dir.path(), "b", &[], "hi").unwrap().argv;
+            let sep = a.iter().position(|x| x == "--").unwrap();
+            assert!(a[..sep].windows(4).any(|x| x == flags), "{a:?}");
+            assert_eq!(a.len(), plain.len() + 4);
+            w.model = "".into();
+            w.effort = Effort::Low;
+            let a = command(&cfg, &w, dir.path(), "b", &[], "hi").unwrap().argv;
+            assert_eq!(a.len(), plain.len() + 2, "{a:?}");
+        }
+        // A configured lead command (tests, the fake lead) is left alone.
+        let cfg = Config {
+            lead_cmd: Some(vec!["echo".into()]),
+            ..Config::default()
+        };
+        let mut w = ws(LeadAgent::Omp);
+        w.model = "m1".into();
+        let a = command(&cfg, &w, dir.path(), "b", &[], "hi").unwrap().argv;
+        assert_eq!(a, ["echo", "hi"]);
+    }
+
+    #[test]
+    fn workers_get_the_model_only_on_the_leads_cli() {
+        let cmd = |c: &[&str]| c.iter().map(|&x| x.into()).collect::<Vec<Box<str>>>();
+        let mut w = ws(LeadAgent::Omp);
+        assert!(worker_args(&cmd(&["omp", "--auto-approve"]), &w).is_empty());
+        w.model = "m1".into();
+        w.effort = Effort::Medium;
+        assert_eq!(
+            worker_args(&cmd(&["/usr/bin/omp", "--auto-approve"]), &w),
+            ["--model", "m1", "--thinking", "medium"]
+        );
+        assert_eq!(
+            worker_args(&cmd(&["codex", "exec"]), &w),
+            ["-c", "model_reasoning_effort=\"medium\""]
+        );
+        assert_eq!(worker_args(&cmd(&["claude"]), &w), ["--effort", "medium"]);
+        assert!(worker_args(&cmd(&["sh", "/x/fake-worker.sh"]), &w).is_empty());
+        assert!(worker_args(&[], &w).is_empty());
+    }
+
+    /// A selector from `omp models --json` (`provider/id`) reaches both argvs untouched.
+    #[test]
+    fn an_omp_selector_reaches_the_lead_and_same_cli_workers() {
+        let dir = tempfile::tempdir().unwrap();
+        let sel = "nvidia/abacusai/dracarys-llama-3_1-70b-instruct";
+        let mut w = ws(LeadAgent::Omp);
+        w.model = sel.into();
+        let a = command(&Config::default(), &w, dir.path(), "b", &[], "hi")
+            .unwrap()
+            .argv;
+        let sep = a.iter().position(|x| x == "--").unwrap();
+        assert!(a[..sep].windows(2).any(|x| x == ["--model", sel]), "{a:?}");
+        let cmd: Vec<Box<str>> = vec!["omp".into(), "--auto-approve".into()];
+        assert_eq!(worker_args(&cmd, &w), ["--model", sel]);
+        // Another CLI would not know the name.
+        assert!(worker_args(&["claude".into()], &w).is_empty());
     }
 }

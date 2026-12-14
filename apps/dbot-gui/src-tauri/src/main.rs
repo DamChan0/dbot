@@ -2,17 +2,20 @@
 //! few user actions (approve/reject/answer/cancel/open) plus `tail`. No polling: the stream
 //! pushes every change, and a dropped daemon is re-joined when its socket reappears.
 
+use std::borrow::Cow;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, Once, mpsc};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dbot_core::{MissionId, TaskId};
+use dbot_core::{MissionId, TaskId, WsId};
 use dbotd::paths::Paths;
 use notify::{RecursiveMode, Watcher};
 use serde_json::Value;
+use tauri::ipc::InvokeBody;
 use tauri::{AppHandle, Emitter, State};
 
 /// Every line the daemon streams (snapshot first, then events/activity), as raw JSON text.
@@ -65,14 +68,14 @@ async fn request(paths: State<'_, Paths>, req: Value) -> Result<Value, String> {
     let op = req["op"].as_str().unwrap_or_default().to_string();
     if !matches!(
         op.as_str(),
-        "approve" | "reject" | "answer" | "cancel" | "retry" | "tail" | "open" | "ws_create" | "ws_update" | "ws_delete" | "chat" | "chat_stop" | "chat_history" | "usage"
+        "approve" | "reject" | "answer" | "cancel" | "retry" | "tail" | "open" | "ws_create" | "ws_update" | "ws_delete" | "chat" | "chat_stop" | "chat_history" | "usage" | "models"
     ) {
         return Err(format!("operation {op:?} is not available in the GUI"));
     }
     let sock = paths.socket.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut s = UnixStream::connect(&sock).map_err(|e| format!("dbotd: {e}"))?;
-        // `usage` runs `omp usage -j` (up to 30 s in the engine).
+        // `usage` and `models` shell out to omp (up to 30 s in the engine).
         s.set_read_timeout(Some(Duration::from_secs(40)))
             .map_err(|e| e.to_string())?;
         writeln!(s, "{req}").map_err(|e| e.to_string())?;
@@ -101,6 +104,156 @@ fn prompt(paths: State<'_, Paths>, mission: u32, task: u32) -> Result<String, St
         .and_then(|f| f.take(256 * 1024).read_to_string(&mut text))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(text)
+}
+
+/// Mirrored by `MAX_ATTACHMENT` in `src/lib/Chat.svelte`.
+const MAX_ATTACHMENT: usize = 20 * 1024 * 1024;
+
+/// Writes `bytes` to a new file in `dir`. `name` can only ever be a plain file name: the
+/// allowed characters exclude separators, and the timestamp prefix leaves no `.`/`..`.
+fn write_attachment(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
+    if name.is_empty() || name.len() > 128 || !name.bytes().all(plain) {
+        return Err(format!("첨부 파일 이름 {name:?}을 쓸 수 없습니다"));
+    }
+    if bytes.len() > MAX_ATTACHMENT {
+        return Err("첨부는 20 MiB까지 가능합니다".into());
+    }
+    let held = open_real_dir(dir)?;
+    let ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let file = format!("{ms}-{name}");
+    create_in(&held, dir, &file, bytes)?;
+    Ok(dir.join(file))
+}
+
+/// Opens `dir` (creating it) and proves the handle is the directory itself, not the target of
+/// a symlink planted there by an agent working in the session: the path must be a real
+/// directory and the same inode as the handle.
+fn open_real_dir(dir: &Path) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::MetadataExt;
+    let err = |e: std::io::Error| format!("{}: {e}", dir.display());
+    match std::fs::create_dir(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(err(e)),
+        _ => {}
+    }
+    let held = std::fs::File::open(dir).map_err(err)?;
+    let (h, p) = (held.metadata().map_err(err)?, dir.symlink_metadata().map_err(err)?);
+    if !p.is_dir() || (h.dev(), h.ino()) != (p.dev(), p.ino()) {
+        return Err(format!("{}: 폴더가 아닙니다", dir.display()));
+    }
+    Ok(held)
+}
+
+/// Creates `file` inside the directory `held` refers to. Going through the handle (not the
+/// path `dir`) means replacing `dir` with a symlink after the check cannot move the write.
+fn create_in(held: &std::fs::File, dir: &Path, file: &str, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let path = {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!("/proc/self/fd/{}/{file}", held.as_raw_fd()))
+    };
+    // ponytail: no /proc elsewhere, so the path is used and the check-to-create window stays;
+    // openat(2) through libc closes it if the app ever ships off Linux.
+    #[cfg(not(target_os = "linux"))]
+    let path = {
+        let _ = held;
+        dir.join(file)
+    };
+    // `create_new`: never overwrite an attachment an earlier message points at, and never
+    // follow a symlink in the last component.
+    std::fs::File::create_new(&path)
+        .and_then(|mut f| f.write_all(bytes))
+        .map_err(|e| format!("{}: {e}", dir.join(file).display()))
+}
+
+/// Pasted clipboard data (a screenshot) has no path the lead could read: store it under the
+/// session and return the path. The bytes are the raw body; `workspace` and `name` are headers.
+#[tauri::command]
+fn save_attachment(paths: State<'_, Paths>, request: tauri::ipc::Request<'_>) -> Result<String, String> {
+    let header = |k: &str| {
+        request
+            .headers()
+            .get(k)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+    };
+    let dir = attachments_dir(&paths, header("workspace").parse()?)?;
+    let bytes: Cow<[u8]> = match request.body() {
+        InvokeBody::Raw(b) => Cow::Borrowed(b),
+        // Where the webview cannot send a request body, Tauri falls back to a JSON number array.
+        InvokeBody::Json(v) => v
+            .as_array()
+            .and_then(|a| {
+                a.iter()
+                    .map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok()))
+                    .collect::<Option<Vec<u8>>>()
+            })
+            .map(Cow::Owned)
+            .ok_or("첨부 데이터를 읽지 못했습니다")?,
+    };
+    let path = write_attachment(&dir, header("name"), &bytes)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn attachments_dir(paths: &Paths, ws: WsId) -> Result<PathBuf, String> {
+    let ws_dir = paths.ws_dir(ws);
+    if !ws_dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(format!("세션 {ws}이 없습니다"));
+    }
+    Ok(ws_dir.join("attachments"))
+}
+
+/// What the system clipboard holds that a message can carry: copied files as their paths,
+/// else an image as PNG bytes.
+type Clip = Result<(Vec<String>, Option<Vec<u8>>), String>;
+
+/// Main thread only (GTK). Asks without waiting: a slow clipboard owner must not freeze the
+/// window, so `done` runs from the main loop once the owner has answered.
+#[cfg(target_os = "linux")]
+fn request_clipboard(done: impl FnOnce(Clip) + 'static) {
+    use gtk::glib;
+    gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).request_uris(move |cb, uris| {
+        let files: Vec<String> = uris
+            .iter()
+            .filter_map(|u| glib::filename_from_uri(u).ok())
+            .map(|(p, _)| p.to_string_lossy().into_owned())
+            .collect();
+        if !files.is_empty() {
+            return done(Ok((files, None)));
+        }
+        cb.request_image(move |_, img| {
+            let png = img.map(|i| i.save_to_bufferv("png", &[]).map_err(|e| e.to_string()));
+            done(png.transpose().map(|png| (files, png)));
+        });
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn request_clipboard(done: impl FnOnce(Clip) + 'static) {
+    done(Ok((Vec::new(), None)));
+}
+
+/// WebKitGTK's paste event hands the page neither a clipboard image nor copied files, so the
+/// page asks here instead. Returns the paths to attach (none when the clipboard has neither).
+/// `async`: runs off the main thread, which must stay free to deliver the clipboard answer
+/// this waits for.
+#[tauri::command(async)]
+fn paste_attachments(app: AppHandle, paths: State<'_, Paths>, workspace: WsId) -> Result<Vec<String>, String> {
+    let dir = attachments_dir(&paths, workspace)?;
+    let (tx, rx) = mpsc::channel();
+    app.run_on_main_thread(move || {
+        request_clipboard(move |clip| {
+            let _ = tx.send(clip);
+        })
+    })
+    .map_err(|e| e.to_string())?;
+    let (files, image) = rx.recv().map_err(|e| e.to_string())??;
+    match image {
+        Some(png) => Ok(vec![write_attachment(&dir, "clipboard.png", &png)?.to_string_lossy().into_owned()]),
+        None => Ok(files),
+    }
 }
 
 /// Called by the page once its listeners exist, so the snapshot line cannot be missed.
@@ -184,9 +337,78 @@ async fn engine_restart(paths: State<'_, Paths>, eng: State<'_, Engine>, fake: b
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            // wry turns WebKitGTK preedit off, so fcitx5 draws the syllable being composed
+            // (Hangul) in its own popup: a white box under the field. Compose inline instead.
+            #[cfg(target_os = "linux")]
+            if let Some(w) = tauri::Manager::get_webview_window(app, "main") {
+                w.with_webview(|wv| {
+                    use webkit2gtk::{InputMethodContextExt, WebViewExt};
+                    if let Some(ctx) = wv.inner().input_method_context() {
+                        ctx.set_enable_preedit(true);
+                    }
+                })?;
+            }
+            Ok(())
+        })
         .manage(Paths::from_env())
         .manage(Engine::default())
-        .invoke_handler(tauri::generate_handler![start, request, prompt, engine_ensure, engine_restart])
+        .invoke_handler(tauri::generate_handler![
+            start,
+            request,
+            prompt,
+            save_attachment,
+            paste_attachments,
+            engine_ensure,
+            engine_restart
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Dbot GUI");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attachment_stays_in_its_dir_and_under_the_cap() {
+        let dir = std::env::temp_dir().join(format!("dbot-gui-att-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let path = write_attachment(&dir, "image.png", b"png").unwrap();
+        assert_eq!(path.parent(), Some(dir.as_path()));
+        assert!(path.to_string_lossy().ends_with("-image.png"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"png");
+
+        for bad in ["", "../x.png", "a/b.png", "/etc/passwd", "a\\b", "한글.png", "a b"] {
+            assert!(write_attachment(&dir, bad, b"x").is_err(), "{bad:?}");
+        }
+        assert!(write_attachment(&dir, "big.bin", &vec![0; MAX_ATTACHMENT + 1]).is_err());
+        assert!(write_attachment(&dir, "max.bin", &vec![0; MAX_ATTACHMENT]).is_ok());
+
+        // A symlinked attachments dir is refused and nothing lands in its target.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(std::env::temp_dir(), &link).unwrap();
+        assert!(write_attachment(&link, "escape.png", b"x").is_err());
+        std::fs::remove_file(&link).unwrap();
+
+        // The write is tied to the checked directory: swapping the path for a symlink after
+        // the check still lands the file in the directory that was checked.
+        let (real, moved, bait) = (dir.join("real"), dir.join("moved"), dir.join("bait"));
+        std::fs::create_dir(&bait).unwrap();
+        let held = open_real_dir(&real).unwrap();
+        std::fs::rename(&real, &moved).unwrap();
+        std::os::unix::fs::symlink(&bait, &real).unwrap();
+        create_in(&held, &real, "raced.png", b"x").unwrap();
+        assert!(moved.join("raced.png").is_file());
+        assert_eq!(std::fs::read_dir(&bait).unwrap().count(), 0);
+        for p in [&moved, &bait] {
+            std::fs::remove_dir_all(p).unwrap();
+        }
+        std::fs::remove_file(&real).unwrap();
+
+        // Only the two accepted files exist, both directly inside `dir`.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -340,8 +340,30 @@ fn workspace_roundtrip_and_events() {
     let r = c.call(r#"{"op":"ws_update","id":"w0","name":"renamed","notes":"n2"}"#);
     assert_eq!(r["workspace"]["name"], "renamed", "{r}");
     assert_eq!(r["workspace"]["lead_agent"], "claude");
+    assert_eq!(
+        (&r["workspace"]["model"], &r["workspace"]["effort"]),
+        (&json!(""), &json!("auto"))
+    );
     assert_eq!(sub.line()["workspace"]["notes"], "n2");
+    let r = c.call(r#"{"op":"ws_update","id":"w0","model":" opus ","effort":"high"}"#);
+    assert_eq!(r["workspace"]["model"], "opus", "{r}");
+    assert_eq!(sub.line()["workspace"]["effort"], "high");
+    for bad in [
+        r#"{"op":"ws_update","id":"w0","model":"-x"}"#,
+        r#"{"op":"ws_update","id":"w0","model":"a b"}"#,
+        r#"{"op":"ws_update","id":"w0","effort":"extreme"}"#,
+        r#"{"op":"ws_create","name":"x","cwd":"/tmp","model":"--help"}"#,
+    ] {
+        assert_eq!(c.call(bad)["ok"], false, "{bad}");
+    }
+    let saved = std::fs::read(p.ws_dir(dbot_core::WsId(0)).join("workspace.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        (&saved["model"], &saved["effort"]),
+        (&json!("opus"), &json!("high"))
+    );
     let s = c.call(r#"{"op":"snapshot"}"#);
+    assert_eq!(s["workspaces"][0]["model"], "opus");
     assert_eq!(
         s["workspaces"][0]["context_files"],
         json!(["/tmp/NOTES.md"])
@@ -757,6 +779,87 @@ fn usage_failure_is_an_error_and_not_cached() {
         assert_eq!(r["ok"], false, "{r}");
         assert!(r["error"].as_str().unwrap().contains("boom"), "{r}");
     }
+}
+
+#[test]
+fn models_are_listed_in_order_cached_and_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let counter = dir.path().join("runs");
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/omp-models.json"
+    );
+    let script = format!("echo x >> {}; sleep 0.3; cat {fixture}", counter.display());
+    let cfg = Config {
+        models_cmd: vec!["sh".into(), "-c".into(), script.into()],
+        ..config()
+    };
+    let p = start_with(dir.path(), cfg);
+    let runs = || {
+        std::fs::read_to_string(&counter)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let (mut a, mut b) = (Client::new(&p), Client::new(&p));
+    // Both requests are in flight before either is answered: one fetch.
+    for c in [&mut a, &mut b] {
+        c.0.get_mut().write_all(b"{\"op\":\"models\"}\n").unwrap();
+    }
+    let (ra, rb) = (a.line(), b.line());
+    assert_eq!(ra, rb);
+    assert_eq!(ra["ok"], true, "{ra}");
+    assert!(ra["fetched_at"].as_u64().unwrap() > 1_000_000_000_000);
+    // Every model of the command's output, in its order, and nothing but the three keys.
+    let raw: Value = serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
+    let want: Vec<Value> = raw["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| json!({"selector": m["selector"], "name": m["name"], "provider": m["provider"]}))
+        .collect();
+    assert!(want.len() >= 5);
+    assert_eq!(ra["models"], json!(want));
+    assert_eq!(runs(), 1);
+    // Served from the cache, then refreshed on request.
+    assert_eq!(a.call(r#"{"op":"models"}"#), ra);
+    assert_eq!(runs(), 1);
+    assert_eq!(a.call(r#"{"op":"models","refresh":true}"#)["ok"], true);
+    assert_eq!(runs(), 2);
+    // A listed selector is a valid workspace model and is stored as is.
+    let sel = ra["models"][3]["selector"].as_str().unwrap();
+    assert_eq!(sel.matches('/').count(), 2, "{sel}");
+    let r = a.call(&json!({"op":"ws_create","name":"x","cwd":"/tmp","model":sel}).to_string());
+    assert_eq!(r["ok"], true, "{r}");
+    let r = a
+        .call(&json!({"op":"ws_update","id":"w0","model":ra["models"][0]["selector"]}).to_string());
+    assert_eq!(r["workspace"]["model"], ra["models"][0]["selector"], "{r}");
+    let r = a.call(&json!({"op":"ws_update","id":"w0","model":sel}).to_string());
+    assert_eq!(r["workspace"]["model"], sel, "{r}");
+    assert_eq!(
+        a.call(r#"{"op":"snapshot"}"#)["workspaces"][0]["model"],
+        sel
+    );
+}
+
+#[test]
+fn models_failure_is_an_error_and_not_cached() {
+    let dir = tempfile::tempdir().unwrap();
+    let counter = dir.path().join("runs");
+    let script = format!("echo x >> {}; echo boom >&2; exit 3", counter.display());
+    let cfg = Config {
+        models_cmd: vec!["sh".into(), "-c".into(), script.into()],
+        ..config()
+    };
+    let p = start_with(dir.path(), cfg);
+    let mut c = Client::new(&p);
+    for _ in 0..2 {
+        let r = c.call(r#"{"op":"models"}"#);
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].as_str().unwrap().contains("boom"), "{r}");
+    }
+    let runs = std::fs::read_to_string(&counter).unwrap();
+    assert_eq!(runs.lines().count(), 2);
 }
 
 #[test]

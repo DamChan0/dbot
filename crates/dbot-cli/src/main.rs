@@ -118,6 +118,12 @@ enum WsCmd {
         /// Lead agent: omp, claude or codex.
         #[arg(long)]
         lead: Option<String>,
+        /// Model of the lead and of the workers on the same CLI (default: the CLI's own).
+        #[arg(long)]
+        model: Option<String>,
+        /// Reasoning effort: auto, low, medium or high.
+        #[arg(long)]
+        effort: Option<String>,
     },
     /// List workspaces.
     List,
@@ -232,6 +238,8 @@ fn ws(paths: &Paths, cmd: WsCmd) -> ExitCode {
             notes,
             context,
             lead,
+            model,
+            effort,
         } => {
             let cwd = match cwd.map_or_else(std::env::current_dir, std::fs::canonicalize) {
                 Ok(c) => c,
@@ -243,7 +251,8 @@ fn ws(paths: &Paths, cmd: WsCmd) -> ExitCode {
                 .map(|f| std::fs::canonicalize(&f).unwrap_or(f))
                 .collect();
             json!({"op": "ws_create", "name": name, "cwd": cwd, "branch": branch,
-                   "notes": notes, "context_files": context, "lead_agent": lead})
+                   "notes": notes, "context_files": context, "lead_agent": lead,
+                   "model": model, "effort": effort})
         }
         WsCmd::List => {
             return match call(paths, &json!({"op": "snapshot"})) {
@@ -407,13 +416,19 @@ fn print_workspaces(v: &Value) {
         let branch = w["branch"]
             .as_str()
             .map_or(String::new(), |b| format!(" [{b}]"));
-        let busy = if w["busy"] == true {
+        let mut tail = if w["busy"] == true {
             format!("  lead busy, {} queued", w["queued"])
         } else {
             String::new()
         };
+        if !matches!(s("effort"), "" | "auto") {
+            tail = format!("  effort: {}{tail}", s("effort"));
+        }
+        if !s("model").is_empty() {
+            tail = format!("  model: {}{tail}", s("model"));
+        }
         println!(
-            "{} {}{branch}  {}  lead: {}{busy}",
+            "{} {}{branch}  {}  lead: {}{tail}",
             s("id"),
             s("name"),
             s("cwd"),

@@ -83,6 +83,9 @@ class Store {
   chats = $state({});
   usage = $state(null);
   usageBusy = false;
+  /** Models omp offers ({selector, name, provider}); empty until loaded or when the lookup fails. */
+  models = $state([]);
+  modelsBusy = false;
   engine = $state({ state: 'idle' });
   /** Fake-worker mode for an engine this app starts (kept across runs). */
   fake = $state(localStorage.getItem('dbot.fake') === '1');
@@ -339,6 +342,15 @@ class Store {
     this.usage = r ? { items: r.items ?? [], at: r.fetched_at ?? Date.now() } : { error: true, items: [], at: Date.now() };
   }
 
+  /** Loads the model list once; a failed lookup leaves it empty and is retried on the next call. */
+  async loadModels() {
+    if (!this.connected || this.modelsBusy || this.models.length) return;
+    this.modelsBusy = true;
+    const r = await this.act({ op: 'models' }, null, true);
+    this.modelsBusy = false;
+    if (r?.models) this.models = r.models;
+  }
+
   async startEngine(fake) {
     this.engine = { state: 'starting' };
     try {
@@ -363,6 +375,7 @@ class Store {
     await listen('dbot:connected', () => {
       this.connected = true;
       this.loadUsage();
+      this.loadModels();
     });
     await listen('dbot:disconnected', () => (this.connected = false));
     await listen('dbot:line', (e) => this.apply(e.payload));

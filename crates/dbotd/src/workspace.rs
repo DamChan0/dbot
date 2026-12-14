@@ -23,6 +23,40 @@ pub enum LeadAgent {
     Codex,
 }
 
+impl LeadAgent {
+    /// The program name, as in the first word of an agent command.
+    pub fn cli(self) -> &'static str {
+        match self {
+            Self::Omp => "omp",
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+}
+
+/// Reasoning effort of the lead and the workers; `auto` leaves it to the CLI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+}
+
+impl Effort {
+    /// The value the CLIs take; `None` for `auto` (no flag).
+    pub fn level(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Low => Some("low"),
+            Self::Medium => Some("medium"),
+            Self::High => Some("high"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: WsId,
@@ -40,6 +74,11 @@ pub struct Workspace {
     pub context_files: Vec<Box<str>>,
     #[serde(default)]
     pub lead_agent: LeadAgent,
+    /// Model of the lead and of the workers that run the same CLI; empty = the CLI's default.
+    #[serde(default)]
+    pub model: Box<str>,
+    #[serde(default)]
+    pub effort: Effort,
 }
 
 /// Atomic: a crash leaves the old file or the new one, never half of one.
@@ -213,6 +252,8 @@ mod tests {
             notes: "n".into(),
             context_files: vec!["/tmp/a.md".into()],
             lead_agent: LeadAgent::Claude,
+            model: "opus".into(),
+            effort: Effort::High,
         }
     }
 
@@ -226,6 +267,7 @@ mod tests {
         assert_eq!(all.iter().map(|w| w.id.0).collect::<Vec<_>>(), [2, 10]);
         assert_eq!(all[0].lead_agent, LeadAgent::Claude);
         assert_eq!(&*all[0].context_files[0], "/tmp/a.md");
+        assert_eq!((&*all[0].model, all[0].effort), ("opus", Effort::High));
         // A workspace.json without the later fields still loads.
         fs::create_dir_all(paths.ws_dir(WsId(3))).unwrap();
         fs::write(
@@ -233,7 +275,9 @@ mod tests {
             r#"{"id":"w3","name":"x","cwd":"/tmp"}"#,
         )
         .unwrap();
-        assert_eq!(load_all(&paths).unwrap().len(), 3);
+        let all = load_all(&paths).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!((&*all[1].model, all[1].effort), ("", Effort::Auto));
     }
 
     #[test]

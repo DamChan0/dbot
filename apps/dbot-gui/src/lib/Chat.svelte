@@ -1,13 +1,13 @@
 <script>
+  import { invoke } from '@tauri-apps/api/core';
+  import { getCurrentWebview } from '@tauri-apps/api/webview';
+  import { open } from '@tauri-apps/plugin-dialog';
   import { tick } from 'svelte';
   import MissionCard from './MissionCard.svelte';
   import { parse, inline } from './md.js';
   import { store } from './state.svelte.js';
 
   let { ws, graphOpen, ontoggle, onedit, onfocusmission } = $props();
-
-  // Examples teach what to ask; each fills the composer instead of sending.
-  const EXAMPLES = ['README에 설치 방법 섹션을 추가해 줘', '실패하는 테스트의 원인을 찾아서 고쳐 줘', '이 프로젝트 구조를 파악하고 정리 계획부터 세워 줘'];
 
   const msgs = $derived(store.chats[ws.id] ?? []);
   /** A mission's card sits under its newest status line; older lines stay plain text. */
@@ -17,7 +17,13 @@
     return last;
   });
 
+  /** Mirrors MAX_ATTACHMENT in src-tauri/src/main.rs. */
+  const MAX_ATTACHMENT = 20 * 1024 * 1024;
+
   let text = $state('');
+  /** Absolute paths: the lead is a CLI agent that reads files itself. */
+  let files = $state([]);
+  let dragging = $state(false);
   let box = $state();
   let list = $state();
   let stick = true;
@@ -28,13 +34,76 @@
     box.style.height = `${Math.min(box.scrollHeight, 200)}px`;
   };
 
+  const base = (p) => p.split('/').filter(Boolean).at(-1) ?? p;
+  const attach = (paths) => {
+    for (const p of paths) if (!files.includes(p)) files.push(p);
+  };
+
+  async function pick() {
+    const picked = await open({ multiple: true, directory: false, title: 'BOT에게 보낼 파일', defaultPath: ws.cwd || undefined });
+    attach([picked].flat().filter(Boolean));
+  }
+
+  /** Clipboard data (a screenshot) has no path: the shell saves it under the session and returns one. */
+  async function paste(e) {
+    // Text that carries a file too (a copied file's path, a spreadsheet cell) pastes as text.
+    if (e.clipboardData.getData('text/plain')) return;
+    const pasted = [...e.clipboardData.files];
+    const workspace = ws.id;
+    if (!pasted.length) {
+      // WebKitGTK hands the page no image and no copied file: the shell reads the clipboard.
+      try {
+        attach(await invoke('paste_attachments', { workspace }));
+      } catch (err) {
+        store.toast(String(err), 'error');
+      }
+      return;
+    }
+    e.preventDefault();
+    for (const f of pasted) {
+      if (f.size > MAX_ATTACHMENT) {
+        store.toast(`${f.name}: 첨부는 20 MiB까지 가능합니다`, 'error');
+        continue;
+      }
+      try {
+        const name = f.name.replace(/[^A-Za-z0-9._-]/g, '_') || 'file';
+        attach([await invoke('save_attachment', await f.arrayBuffer(), { headers: { workspace, name } })]);
+      } catch (err) {
+        store.toast(String(err), 'error');
+      }
+    }
+  }
+
+  // Tauri owns file drops on the window (the webview gets no HTML5 drop event).
+  $effect(() => {
+    const un = getCurrentWebview().onDragDropEvent(({ payload: p }) => {
+      // Disconnected: the composer is inert, so a drop must not fill it unseen.
+      if (box?.closest('[inert]')) return;
+      dragging = p.type === 'enter' || p.type === 'over';
+      if (p.type === 'drop') attach(p.paths);
+    });
+    return () => un.then((f) => f());
+  });
+
   async function send() {
     const t = text;
-    if (!t.trim()) return;
+    const fs = files;
+    // The engine echoes this exact string; store.send matches its optimistic copy on it.
+    const body = [t.trim(), fs.length ? `첨부 파일:\n${fs.map((f) => `- ${f}`).join('\n')}` : ''].filter(Boolean).join('\n\n');
+    if (!body) return;
     text = '';
+    files = [];
     await tick();
     grow();
-    if (!(await store.send(t))) text = t;
+    if (!(await store.send(body))) {
+      // Put the draft back around whatever was written while the request was out.
+      const added = files;
+      text = [t, text].filter(Boolean).join('\n');
+      files = fs;
+      attach(added);
+      await tick();
+      grow();
+    }
     stick = true;
   }
 
@@ -83,7 +152,7 @@
   {/each}
 {/snippet}
 
-<section class="chat" aria-label="팀장과의 대화">
+<section class="chat" aria-label="BOT과의 대화">
   <header>
     <div class="who">
       <h1>{ws.name}</h1>
@@ -96,20 +165,8 @@
   <div class="list" bind:this={list} {onscroll} role="log" aria-live="polite">
     {#if msgs.length === 0}
       <div class="teach">
-        <h2>팀장에게 일을 맡겨 보세요</h2>
-        <p>무엇을 하고 싶은지 편하게 적으면 팀장이 계획을 세우고, 승인하면 워커들이 일합니다.</p>
-        <div class="examples">
-          {#each EXAMPLES as ex (ex)}
-            <button
-              class="btn"
-              onclick={() => {
-                text = ex;
-                box?.focus();
-                tick().then(grow);
-              }}>{ex}</button
-            >
-          {/each}
-        </div>
+        <h2>BOT에게 일을 맡겨 보세요</h2>
+        <p>무엇을 하고 싶은지 편하게 적으면 BOT이 계획을 세우고, 승인하면 워커들이 일합니다.</p>
       </div>
     {/if}
     {#each msgs as m, i (m.ts + ':' + i)}
@@ -134,35 +191,57 @@
     {/each}
     {#if ws.busy}
       <div class="msg lead">
-        <div class="bubble working" role="status">팀장이 생각하는 중 <span class="steps" aria-hidden="true"><i></i></span></div>
+        <div class="bubble working" role="status">BOT이 생각하는 중 <span class="steps" aria-hidden="true"><i></i></span></div>
       </div>
     {/if}
   </div>
 
   <form
     class="composer"
+    class:dragging
     onsubmit={(e) => {
       e.preventDefault();
       send();
     }}
   >
-    <textarea
-      class="input"
-      bind:this={box}
-      bind:value={text}
-      oninput={grow}
-      onkeydown={key}
-      rows="1"
-      placeholder={ws.busy ? '팀장이 일하는 중이에요. 보내면 순서를 기다립니다' : '팀장에게 지시하기'}
-      title="Enter 보내기, Shift+Enter 줄바꿈"
-      aria-label="팀장에게 보낼 메시지"
-    ></textarea>
-    <div class="side">
-      {#if ws.queued > 0}<span class="queued" title="앞선 지시를 처리한 뒤 보냅니다">대기 {ws.queued}</span>{/if}
-      {#if ws.busy}
-        <button type="button" class="btn danger" onclick={() => store.act({ op: 'chat_stop', workspace: ws.id }, '팀장을 멈췄어요')}>멈추기</button>
-      {/if}
-      <button class="btn primary" type="submit" disabled={!text.trim()}>보내기</button>
+    {#if files.length}
+      <div class="chips">
+        {#each files as f (f)}
+          <span class="chip" title={f}>
+            <span class="name">{base(f)}</span>
+            <button
+              type="button"
+              aria-label="{base(f)} 제거"
+              onclick={() => {
+                files = files.filter((x) => x !== f);
+                box?.focus();
+              }}>×</button
+            >
+          </span>
+        {/each}
+      </div>
+    {/if}
+    <div class="row">
+      <textarea
+        class="input"
+        bind:this={box}
+        bind:value={text}
+        oninput={grow}
+        onkeydown={key}
+        onpaste={paste}
+        rows="1"
+        placeholder={ws.busy ? 'BOT이 일하는 중이에요. 보내면 순서를 기다립니다' : 'BOT에게 지시하기'}
+        title="Enter 보내기, Shift+Enter 줄바꿈"
+        aria-label="BOT에게 보낼 메시지"
+      ></textarea>
+      <div class="side">
+        {#if ws.queued > 0}<span class="queued" title="앞선 지시를 처리한 뒤 보냅니다">대기 {ws.queued}</span>{/if}
+        <button type="button" class="btn ghost" onclick={pick} title="파일을 끌어다 놓거나 이미지를 붙여넣어도 됩니다">파일 첨부</button>
+        {#if ws.busy}
+          <button type="button" class="btn danger" onclick={() => store.act({ op: 'chat_stop', workspace: ws.id }, 'BOT을 멈췄어요')}>멈추기</button>
+        {/if}
+        <button class="btn primary" type="submit" disabled={!text.trim() && !files.length}>보내기</button>
+      </div>
     </div>
   </form>
 </section>
@@ -220,19 +299,6 @@
   .teach h2 {
     font-size: 20px;
     color: var(--text);
-  }
-  .examples {
-    display: grid;
-    gap: var(--s2);
-    margin-top: var(--s2);
-  }
-  .examples .btn {
-    height: auto;
-    min-height: 40px;
-    padding: var(--s2) var(--s4);
-    white-space: normal;
-    text-align: left;
-    justify-content: flex-start;
   }
   .msg {
     display: grid;
@@ -360,21 +426,35 @@
     }
   }
   .composer {
-    display: flex;
-    gap: var(--s3);
-    align-items: flex-end;
+    display: grid;
+    gap: var(--s2);
     padding: var(--s4) var(--s5) var(--s5);
     border-top: 1px solid var(--border);
   }
+  .composer.dragging {
+    outline: 2px dashed var(--accent);
+    outline-offset: -4px;
+  }
+  /* The buttons drop below the input when the column is too narrow for both. */
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s3);
+    align-items: flex-end;
+  }
   .composer textarea {
-    flex: 1;
+    flex: 1 1 240px;
+    min-width: 0;
     resize: none;
     max-height: 200px;
   }
   .side {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: var(--s2);
     align-items: center;
+    margin-left: auto;
   }
   .queued {
     padding: 2px var(--s2);
@@ -382,5 +462,43 @@
     background: var(--warning-tint);
     color: var(--warning);
     font-size: 12px;
+  }
+  /* Capped: many attachments scroll here instead of pushing the input out of the window. */
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--s2);
+    max-height: 96px;
+    overflow-y: auto;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s1);
+    max-width: 220px;
+    padding: 2px var(--s1) 2px var(--s3);
+    border-radius: 999px;
+    background: var(--surface-3);
+    font-size: 13px;
+  }
+  .chip .name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chip button {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: var(--muted);
+    transition: background-color var(--dur-micro) var(--ease);
+  }
+  .chip button:hover {
+    background: var(--border-strong);
+    color: var(--text);
   }
 </style>

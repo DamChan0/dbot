@@ -58,6 +58,8 @@ pub struct Config {
     pub lead_cmd: Option<Vec<Box<str>>>,
     /// Prints the usage JSON (`omp usage -j`).
     pub usage_cmd: Vec<Box<str>>,
+    /// Prints the model list JSON (`omp models --json`).
+    pub models_cmd: Vec<Box<str>>,
     #[serde(deserialize_with = "agents")]
     pub agents: Vec<Agent>,
 }
@@ -77,6 +79,7 @@ impl Default for Config {
             lead_timeout_secs: 600,
             lead_cmd: None,
             usage_cmd: argv(&["omp", "usage", "-j"]),
+            models_cmd: argv(&["omp", "models", "--json"]),
             agents: default_agents(),
         }
     }

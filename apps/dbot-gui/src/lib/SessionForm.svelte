@@ -10,6 +10,16 @@
     ['claude', 'Claude Code'],
     ['codex', 'Codex'],
   ];
+  // Suggestions only: the model is free text and each CLI resolves its own names.
+  // omp's list comes from the engine (`omp models --json`); a failed lookup leaves free text.
+  const MODELS = { claude: ['opus', 'sonnet', 'haiku'], codex: [] };
+  store.loadModels();
+  const EFFORTS = [
+    ['auto', '자동 (CLI 기본값)'],
+    ['low', '낮음'],
+    ['medium', '보통'],
+    ['high', '높음'],
+  ];
 
   // The form is keyed by session: it starts from `ws` once and then edits its own copy.
   /* svelte-ignore state_referenced_locally */
@@ -24,6 +34,10 @@
   let files = $state([...(ws?.context_files ?? [])]);
   /* svelte-ignore state_referenced_locally */
   let agent = $state(ws?.lead_agent ?? 'omp');
+  /* svelte-ignore state_referenced_locally */
+  let model = $state(ws?.model ?? '');
+  /* svelte-ignore state_referenced_locally */
+  let effort = $state(ws?.effort ?? 'auto');
   let busy = $state(false);
   let confirmDelete = $state(false);
 
@@ -39,7 +53,7 @@
   }
 
   async function pickFiles() {
-    const picked = await open({ multiple: true, directory: false, title: '팀장과 워커가 먼저 읽을 파일', defaultPath: cwd || undefined });
+    const picked = await open({ multiple: true, directory: false, title: 'BOT과 워커가 먼저 읽을 파일', defaultPath: cwd || undefined });
     for (const f of [picked].flat().filter(Boolean)) if (!files.includes(f)) files.push(f);
   }
 
@@ -47,7 +61,9 @@
     e.preventDefault();
     if (!valid || busy) return;
     busy = true;
-    const body = { name: name.trim(), notes: notes.trim(), context_files: files, lead_agent: agent };
+    const m = model.trim();
+    // On update an empty model clears the saved one; on create it is simply left out.
+    const body = { name: name.trim(), notes: notes.trim(), context_files: files, lead_agent: agent, effort, ...(ws || m ? { model: m } : {}) };
     const r = ws
       ? await store.act({ op: 'ws_update', id: ws.id, ...body }, '세션을 저장했어요')
       : await store.act({ op: 'ws_create', cwd: cwd.trim(), ...(useBranch ? { branch: branch.trim() } : {}), ...body }, '세션을 만들었어요');
@@ -95,7 +111,7 @@
 
   <label class="field">
     <span>알아야 할 것</span>
-    <textarea class="input" rows="4" bind:value={notes} placeholder="규칙, 주의할 점, 쓰는 도구 등. 팀장과 모든 워커가 읽습니다."></textarea>
+    <textarea class="input" rows="4" bind:value={notes} placeholder="규칙, 주의할 점, 쓰는 도구 등. BOT과 모든 워커가 읽습니다."></textarea>
   </label>
 
   <div class="field">
@@ -112,9 +128,39 @@
   </div>
 
   <label class="field">
-    <span>팀장 에이전트</span>
+    <span>BOT 에이전트</span>
     <select class="input" bind:value={agent}>
       {#each AGENTS as [v, l] (v)}<option value={v}>{l}</option>{/each}
+    </select>
+  </label>
+
+  <label class="field">
+    <span>모델</span>
+    <!-- Escape closes the suggestion popup; it must not also reach the sheet's close-on-Escape. -->
+    <input
+      class="input"
+      bind:value={model}
+      list="session-models"
+      placeholder="CLI 기본값"
+      maxlength="100"
+      autocomplete="off"
+      spellcheck="false"
+      onkeydown={(e) => e.key === 'Escape' && e.stopPropagation()}
+    />
+    <datalist id="session-models">
+      {#if agent === 'omp'}
+        {#each store.models as m}<option value={m.selector}></option>{/each}
+      {:else}
+        {#each MODELS[agent] ?? [] as m (m)}<option value={m}></option>{/each}
+      {/if}
+    </datalist>
+    <span class="hint">BOT과, 같은 에이전트를 쓰는 워커의 새 세션부터 적용돼요. 비우면 CLI 기본 모델.</span>
+  </label>
+
+  <label class="field">
+    <span>Effort</span>
+    <select class="input" bind:value={effort}>
+      {#each EFFORTS as [v, l] (v)}<option value={v}>{l}</option>{/each}
     </select>
   </label>
 

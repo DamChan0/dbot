@@ -517,11 +517,13 @@ version = "0.1.0"
 dependencies = [
  "dbot-core",
  "dbotd",
+ "gtk",
  "notify",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "webkit2gtk",
 ]
 
 [[package]]

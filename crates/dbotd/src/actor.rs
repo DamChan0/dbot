@@ -28,12 +28,13 @@ use crate::backend::{Backend, BackendMsg, SpawnSpec};
 use crate::config::{Config, TimeoutAction};
 use crate::ipc::{self, Call, Reply, Req};
 use crate::lead::{self, Done, Outcome};
+use crate::models;
 use crate::paths::Paths;
 use crate::prompt::{self, PromptCtx};
 use crate::store::Store;
 use crate::usage;
 use crate::watch::{self, WatchMsg};
-use crate::workspace::{self, ChatMsg, LeadAgent, Workspace};
+use crate::workspace::{self, ChatMsg, Effort, LeadAgent, Workspace};
 
 /// Longest accepted mission title (it is copied into every prompt).
 const MAX_TITLE: usize = 16 * 1024;
@@ -63,9 +64,10 @@ pub async fn run(cfg: Config, paths: Paths) -> io::Result<()> {
     let (call_tx, mut call_rx) = mpsc::channel::<Call>(32);
     let (lead_tx, mut lead_rx) = mpsc::channel(8);
     let (usage_tx, mut usage_rx) = mpsc::channel(1);
+    let (models_tx, mut models_rx) = mpsc::channel(1);
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
-    let mut actor = Actor::new(cfg, paths, backend_tx, lead_tx, usage_tx)?;
+    let mut actor = Actor::new(cfg, paths, backend_tx, lead_tx, usage_tx, models_tx)?;
     eprintln!(
         "dbotd: listening on {} (backend {:?}, impl agent {}, review agent {}, {} missions restored)",
         actor.paths.socket.display(),
@@ -88,6 +90,7 @@ pub async fn run(cfg: Config, paths: Paths) -> io::Result<()> {
             Some(b) = backend_rx.recv() => actor.backend_msg(b).await,
             Some(d) = lead_rx.recv() => actor.lead_done(d),
             Some(r) = usage_rx.recv() => actor.usage_done(r),
+            Some(r) = models_rx.recv() => actor.models_done(r),
             _ = tick.tick() => actor.check_timeouts().await,
             _ = term.recv() => break,
             _ = int.recv() => break,
@@ -221,6 +224,10 @@ struct Actor {
     /// Requests waiting for the one usage fetch in flight.
     usage_waiters: Vec<oneshot::Sender<Reply>>,
     usage_cache: Option<(Instant, String)>,
+    models_tx: mpsc::Sender<Result<Vec<models::Model>, String>>,
+    /// Requests waiting for the one models fetch in flight.
+    models_waiters: Vec<oneshot::Sender<Reply>>,
+    models_cache: Option<(Instant, String)>,
 }
 
 impl Actor {
@@ -230,6 +237,7 @@ impl Actor {
         backend_tx: mpsc::Sender<BackendMsg>,
         lead_tx: mpsc::Sender<Done>,
         usage_tx: mpsc::Sender<Result<Vec<usage::Item>, String>>,
+        models_tx: mpsc::Sender<Result<Vec<models::Model>, String>>,
     ) -> io::Result<Self> {
         let policy = cfg.policy();
         let mut backend = Backend::detect(&cfg, &paths);
@@ -291,6 +299,9 @@ impl Actor {
             usage_tx,
             usage_waiters: Vec::new(),
             usage_cache: None,
+            models_tx,
+            models_waiters: Vec::new(),
+            models_cache: None,
         })
     }
 
@@ -577,6 +588,22 @@ impl Actor {
                 }
                 // The prompt stays in its file: argv is visible in `ps` and size-limited.
                 let instruction = format!("Read {} and follow it exactly.", prompt_file.display());
+                let extra = self.missions[i]
+                    .workspace
+                    .and_then(|w| self.ws_idx(w).ok())
+                    .map(|k| lead::worker_args(cmd, &self.workspaces[k].cfg))
+                    .unwrap_or_default();
+                let with_extra: Vec<Box<str>>;
+                let cmd = if extra.is_empty() {
+                    cmd
+                } else {
+                    with_extra = cmd
+                        .iter()
+                        .cloned()
+                        .chain(extra.into_iter().map(Into::into))
+                        .collect();
+                    &with_extra
+                };
                 let spec = SpawnSpec {
                     cmd,
                     cwd: &cwd,
@@ -734,6 +761,9 @@ impl Actor {
         if let Req::Usage { refresh } = req {
             return self.usage(refresh, reply);
         }
+        if let Req::Models { refresh } = req {
+            return self.models(refresh, reply);
+        }
         let r = if let Req::Subscribe = req {
             let (tx, rx) = mpsc::channel(256);
             self.subs.push(tx);
@@ -816,9 +846,20 @@ impl Actor {
                 notes,
                 context_files,
                 lead_agent,
+                model,
+                effort,
             } => {
-                self.ws_create(name, cwd, branch, notes, context_files, lead_agent)
-                    .await
+                self.ws_create(
+                    name,
+                    cwd,
+                    branch,
+                    notes,
+                    context_files,
+                    lead_agent,
+                    model,
+                    effort,
+                )
+                .await
             }
             Req::WsUpdate {
                 id,
@@ -826,12 +867,14 @@ impl Actor {
                 notes,
                 context_files,
                 lead_agent,
-            } => self.ws_update(id, name, notes, context_files, lead_agent),
+                model,
+                effort,
+            } => self.ws_update(id, name, notes, context_files, lead_agent, model, effort),
             Req::WsDelete { id } => self.ws_delete(id),
             Req::Chat { workspace, text } => self.chat(workspace, &text),
             Req::ChatStop { workspace } => self.chat_stop(workspace),
             Req::ChatHistory { workspace, limit } => self.chat_history(workspace, limit),
-            Req::Usage { .. } => unreachable!("answered in call()"),
+            Req::Usage { .. } | Req::Models { .. } => unreachable!("answered in call()"),
             Req::Snapshot | Req::Subscribe => Ok(self.snapshot()),
             Req::Approve { mission } | Req::Reject { mission, .. }
                 if self.mission(mission)?.phase != Phase::PlanReview =>
@@ -1056,6 +1099,18 @@ fn text_ok(t: &str, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The model ends up in an agent's argv: no option injection, nothing a shell would split.
+fn model_ok(m: &str) -> Result<&str, String> {
+    let m = m.trim();
+    if m.len() > 100 || m.starts_with('-') || m.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(
+            "the model must be at most 100 bytes, without spaces, and not start with '-'".into(),
+        );
+    }
+    Ok(m)
+}
+
 impl Actor {
     fn ws_idx(&self, w: WsId) -> Result<usize, String> {
         self.workspaces
@@ -1137,6 +1192,7 @@ impl Actor {
         self.chat_line(ws, "system", &format!("mission m{m}: {text}"), Some(m));
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn ws_create(
         &mut self,
         name: Box<str>,
@@ -1145,9 +1201,12 @@ impl Actor {
         notes: Box<str>,
         context_files: Vec<Box<str>>,
         lead_agent: Option<LeadAgent>,
+        model: Option<Box<str>>,
+        effort: Option<Effort>,
     ) -> Result<String, String> {
         let name = name_ok(&name)?;
         text_ok(&notes, "the notes")?;
+        let model = model_ok(model.as_deref().unwrap_or(""))?;
         let dir = Path::new(&*cwd);
         if !dir.is_absolute() || !dir.is_dir() {
             return Err(format!(
@@ -1172,6 +1231,8 @@ impl Actor {
             notes,
             context_files,
             lead_agent: lead_agent.unwrap_or_default(),
+            model: model.into(),
+            effort: effort.unwrap_or_default(),
         };
         workspace::save(&self.paths, &cfg)
             .map_err(|e| format!("cannot save the workspace: {e}"))?;
@@ -1186,6 +1247,7 @@ impl Actor {
         Ok(json!({ "ok": true, "workspace": &self.workspaces[i] }).to_string())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ws_update(
         &mut self,
         id: WsId,
@@ -1193,6 +1255,8 @@ impl Actor {
         notes: Option<Box<str>>,
         context_files: Option<Vec<Box<str>>>,
         lead_agent: Option<LeadAgent>,
+        model: Option<Box<str>>,
+        effort: Option<Effort>,
     ) -> Result<String, String> {
         let i = self.ws_idx(id)?;
         let mut cfg = self.workspaces[i].cfg.clone();
@@ -1208,6 +1272,12 @@ impl Actor {
         }
         if let Some(a) = lead_agent {
             cfg.lead_agent = a;
+        }
+        if let Some(m) = model {
+            cfg.model = model_ok(&m)?.into();
+        }
+        if let Some(e) = effort {
+            cfg.effort = e;
         }
         workspace::save(&self.paths, &cfg)
             .map_err(|e| format!("cannot save the workspace: {e}"))?;
@@ -1431,6 +1501,42 @@ impl Actor {
             Err(e) => ipc::error_line(e),
         };
         for w in self.usage_waiters.drain(..) {
+            let _ = w.send(Reply::Line(line.clone()));
+        }
+    }
+
+    /// Like `usage`: cached for `models::CACHE_SECS`, one fetch shared by concurrent
+    /// requests, answered when the fetch ends.
+    fn models(&mut self, refresh: bool, reply: oneshot::Sender<Reply>) {
+        if !refresh
+            && let Some((at, line)) = &self.models_cache
+            && at.elapsed() < Duration::from_secs(models::CACHE_SECS)
+        {
+            let _ = reply.send(Reply::Line(line.clone()));
+            return;
+        }
+        self.models_waiters.push(reply);
+        if self.models_waiters.len() == 1 {
+            let argv = self.cfg.models_cmd.clone();
+            let tx = self.models_tx.clone();
+            tokio::task::spawn_local(async move {
+                let _ = tx.send(models::fetch(&argv).await).await;
+            });
+        }
+    }
+
+    fn models_done(&mut self, r: Result<Vec<models::Model>, String>) {
+        let line = match r {
+            Ok(list) => {
+                let line = json!({ "ok": true, "fetched_at": workspace::now_ms(), "models": list })
+                    .to_string();
+                self.models_cache = Some((Instant::now(), line.clone()));
+                line
+            }
+            // Not cached: the next request tries again.
+            Err(e) => ipc::error_line(e),
+        };
+        for w in self.models_waiters.drain(..) {
             let _ = w.send(Reply::Line(line.clone()));
         }
     }

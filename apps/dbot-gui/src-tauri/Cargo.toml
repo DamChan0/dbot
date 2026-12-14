@@ -26,3 +26,8 @@ lto = true
 opt-level = "s"
 panic = "abort"
 strip = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "2"
+# Already in the tree through tauri; named here to read the clipboard (src/main.rs).
+gtk = "0.18"

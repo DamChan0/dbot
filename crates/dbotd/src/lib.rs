@@ -5,6 +5,7 @@ pub mod backend;
 pub mod config;
 pub mod ipc;
 pub mod lead;
+pub mod models;
 pub mod paths;
 pub mod prompt;
 pub mod store;

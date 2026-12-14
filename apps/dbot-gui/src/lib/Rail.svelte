@@ -2,6 +2,7 @@
   import UsageMeter from './UsageMeter.svelte';
   import { store, alerts } from './state.svelte.js';
   import { inView } from './inView.js';
+  import appIcon from '../../app-icon.svg';
 
   let { onnew } = $props();
 
@@ -28,10 +29,7 @@
 
 <aside class="rail">
   <div class="brand">
-    <svg viewBox="0 0 1024 1024" width="24" height="24" aria-hidden="true">
-      <rect width="1024" height="1024" rx="224" style="fill: var(--surface-2)" />
-      <path d="M300 320h140v384H300zM584 320h140v384H584z" style="fill: var(--accent)" />
-    </svg>
+    <img src={appIcon} width="24" height="24" alt="" />
     <span>Dbot</span>
   </div>
 
@@ -48,7 +46,7 @@
           <span class="name" title={w.name}>{w.name}</span>
           <span class="sub mono" title={w.cwd}>{tail(w.cwd)}</span>
         </span>
-        {#if w.busy}<span class="busy" title="팀장이 일하는 중" use:inView><i></i></span>{/if}
+        {#if w.busy}<span class="busy" title="BOT이 일하는 중" use:inView><i></i></span>{/if}
         {#if n > 0}<span class="alert" aria-label="내 확인이 필요한 항목 {n}개">{n}</span>{/if}
       </button>
     {:else}

@@ -131,10 +131,24 @@ fn chat_with_the_fake_lead_runs_a_mission_to_done() {
 
     let work_s = work.to_str().unwrap();
     let out = ok(dbot(root).args([
-        "ws", "create", "demo", "--cwd", work_s, "--notes", "be terse",
+        "ws", "create", "demo", "--cwd", work_s, "--notes", "be terse", "--model", "opus",
+        "--effort", "high",
     ]));
     assert!(out.starts_with("workspace w0"), "{out}");
-    assert!(ok(dbot(root).args(["ws", "list"])).contains("w0 demo"));
+    let list = ok(dbot(root).args(["ws", "list"]));
+    assert!(
+        list.contains("w0 demo") && list.contains("model: opus  effort: high"),
+        "{list}"
+    );
+    // The daemon refuses what could not be passed on to an agent.
+    for bad in [["--model", "-x"], ["--effort", "extreme"]] {
+        let out = dbot(root)
+            .args(["ws", "create", "bad", "--cwd", work_s])
+            .args(bad)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{bad:?}");
+    }
 
     // The reply names the mission the lead started.
     let reply = ok(dbot(root).args(["chat", "w0", "a.txt 만들기"]));

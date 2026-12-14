@@ -78,7 +78,7 @@ ssh, scp and rsync, but nothing enforces it: use a repo you can reset, and revie
 ## Workspaces and the lead
 
 A workspace is a folder (or a git worktree), notes for the agents, context files and a *lead*
-(팀장): an agent conversation you chat with. The lead turns a message into a mission by running
+(BOT): an agent conversation you chat with. The lead turns a message into a mission by running
 `dbot mission create ... --workspace <id>` itself; the workers of that workspace get the notes
 and the context files in their prompt (`## Context`).
 
@@ -116,6 +116,30 @@ Set `lead_agent` per workspace (`--lead claude`). `DBOT_FAKE_LEAD=1` in the daem
 environment (or `dbot daemon --fake`) swaps the real lead for `scripts/fake-lead.sh`, which
 creates a mission from the message (or approves one for `승인 N`) and answers in Korean.
 
+### Model and effort
+
+A workspace can name a model and a reasoning effort (`auto`, `low`, `medium`, `high`); both
+default to whatever the CLI itself would pick. Set them in the app's session sheet, with
+`dbot ws create ... --model opus --effort high`, or over IPC (`ws_update` with `model` /
+`effort`; `"model": ""` clears it). They are added to the lead's command before `--` and
+appended to the command of the workers of that workspace's missions:
+
+| CLI | model | effort |
+|---|---|---|
+| `omp` | `--model <m>` | `--thinking <e>` |
+| `claude` | `--model <m>` | `--effort <e>` |
+| `codex` | `-m <m>` | `-c model_reasoning_effort="<e>"` |
+
+- The lead gets them on its next turn.
+- Workers: the CLI is the first word of the agent's command. Model names belong to one CLI,
+  so the model is passed only to workers running the same CLI as the workspace's lead; the
+  effort goes to all three. Other commands (`fake`, your own agents) are left alone.
+- A worker session that is already running keeps its model; the change applies to sessions
+  started afterwards.
+- The model is free text (at most 100 bytes, no spaces, not starting with `-`); a wrong name
+  shows up as the CLI's own error when it runs.
+- A `--model` in `[agents.x] cmd` is not removed: with a workspace model both are passed.
+
 ## Configuration
 
 `~/.config/dbot/config.toml` (all keys optional). A file that does not parse, an unknown key or
@@ -134,6 +158,7 @@ ring_bytes = 65536        # output kept per PTY session for `dbot tail`
 lead_timeout_secs = 600   # a lead turn running longer is killed
 lead_cmd = ["sh", "-c", "echo $1", "lead"]   # replaces the real lead; the message is appended (tests)
 usage_cmd = ["omp", "usage", "-j"]          # what `dbot usage` runs
+models_cmd = ["omp", "models", "--json"]    # lists the models the GUI's session form offers
 
 # Override or add an agent. "Read <task dir>/prompt.md and follow it exactly." is appended as
 # the last argument. oneshot_cmd (optional) runs every role but impl: those sessions are never

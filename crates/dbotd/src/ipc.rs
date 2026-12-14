@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::workspace::LeadAgent;
+use crate::workspace::{Effort, LeadAgent};
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
@@ -35,6 +35,9 @@ pub enum Req {
         #[serde(default)]
         context_files: Vec<Box<str>>,
         lead_agent: Option<LeadAgent>,
+        /// Empty or absent = the CLI's default model.
+        model: Option<Box<str>>,
+        effort: Option<Effort>,
     },
     #[serde(rename = "ws_update")]
     WsUpdate {
@@ -43,6 +46,9 @@ pub enum Req {
         notes: Option<Box<str>>,
         context_files: Option<Vec<Box<str>>>,
         lead_agent: Option<LeadAgent>,
+        /// `""` clears the model.
+        model: Option<Box<str>>,
+        effort: Option<Effort>,
     },
     #[serde(rename = "ws_delete")]
     WsDelete {
@@ -65,6 +71,12 @@ pub enum Req {
     },
     /// AI usage limits (`omp usage -j`), cached; `refresh` bypasses the cache.
     Usage {
+        #[serde(default)]
+        refresh: bool,
+    },
+    /// Models the lead CLI offers (`omp models --json`), cached; `refresh` bypasses the
+    /// cache.
+    Models {
         #[serde(default)]
         refresh: bool,
     },
