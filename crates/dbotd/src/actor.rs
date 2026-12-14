@@ -26,6 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::backend::pty::kill_group;
 use crate::backend::{Backend, BackendMsg, SpawnSpec};
 use crate::config::{Config, TimeoutAction};
+use crate::inbox::Batch;
 use crate::ipc::{self, Call, Reply, Req};
 use crate::lead::{self, Done, Outcome};
 use crate::models;
@@ -166,8 +167,12 @@ struct Turn {
 struct WsState {
     cfg: Workspace,
     turn: Option<Turn>,
-    /// Messages waiting for the running turn; only their text is kept (history is on disk).
-    queue: VecDeque<Box<str>>,
+    queue: VecDeque<LeadMessage>,
+}
+
+struct LeadMessage {
+    text: Box<str>,
+    files: Vec<Box<str>>,
 }
 
 impl Serialize for WsState {
@@ -871,7 +876,11 @@ impl Actor {
                 effort,
             } => self.ws_update(id, name, notes, context_files, lead_agent, model, effort),
             Req::WsDelete { id } => self.ws_delete(id),
-            Req::Chat { workspace, text } => self.chat(workspace, &text),
+            Req::Chat {
+                workspace,
+                text,
+                files,
+            } => self.chat(workspace, text, &files),
             Req::ChatStop { workspace } => self.chat_stop(workspace),
             Req::ChatHistory { workspace, limit } => self.chat_history(workspace, limit),
             Req::Usage { .. } | Req::Models { .. } => unreachable!("answered in call()"),
@@ -942,6 +951,7 @@ impl Actor {
                 self.emit(task.mission(), Event::Answered { task });
                 Ok(ok())
             }
+            Req::Send { task, text, files } => self.send_inbox(task, &text, &files).await,
             Req::Tail { session } => {
                 let mut raw = Vec::new();
                 self.backend
@@ -1099,6 +1109,46 @@ fn text_ok(t: &str, what: &str) -> Result<(), String> {
     Ok(())
 }
 
+impl Actor {
+    async fn send_inbox(
+        &mut self,
+        task: TaskId,
+        text: &str,
+        files: &[Box<str>],
+    ) -> Result<String, String> {
+        let t = self.task(task)?;
+        let session = t
+            .session
+            .filter(|_| t.status == TaskStatus::Running)
+            .ok_or_else(|| format!("task {task} is not running"))?;
+        text_ok(text, "the message")?;
+        if text.trim().is_empty() && files.is_empty() {
+            return Err("the message is empty".into());
+        }
+        let dir = self.paths.task_dir(task.mission(), task).join("inbox");
+        if dir
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .any(u8::is_ascii_control)
+        {
+            return Err("the inbox path contains terminal control characters".into());
+        }
+        let (seq, name) = Batch::stage(&dir, files)
+            .and_then(|b| b.publish(text))
+            .map_err(|e| format!("inbox: {e}"))?;
+        let path = dir.join(name);
+        let note = format!(
+            "Inbox message {seq:04}: read {} (attachments listed there are files in the same dir).",
+            path.display()
+        );
+        self.backend.send(session, &note).await.map_err(|e| {
+            format!("inbox message {seq:04} was saved, but notification failed: {e}")
+        })?;
+        Ok(json!({"ok": true, "seq": seq}).to_string())
+    }
+}
+
 /// The model ends up in an agent's argv: no option injection, nothing a shell would split.
 fn model_ok(m: &str) -> Result<&str, String> {
     let m = m.trim();
@@ -1142,19 +1192,32 @@ impl Actor {
 
     /// Appends to the workspace's chat.jsonl and tells subscribers.
     fn chat_line(&mut self, ws: WsId, role: &str, text: &str, mission: Option<MissionId>) {
+        if let Err(e) = self.record_chat(ws, role, text, mission, &[]) {
+            eprintln!("dbotd: workspace {ws}: chat log write failed: {e}");
+        }
+    }
+
+    fn record_chat(
+        &mut self,
+        ws: WsId,
+        role: &str,
+        text: &str,
+        mission: Option<MissionId>,
+        files: &[Box<str>],
+    ) -> io::Result<()> {
         let msg = ChatMsg {
             ts: workspace::now_ms(),
             role,
             text,
             mission,
+            files,
         };
-        if let Err(e) = workspace::append_chat(&self.paths, ws, &msg) {
-            eprintln!("dbotd: workspace {ws}: chat log write failed: {e}");
-        }
+        workspace::append_chat(&self.paths, ws, &msg)?;
         if !self.subs.is_empty() {
             let line = json!({ "t": "Chat", "workspace": ws, "msg": msg });
             self.broadcast(line.to_string().into());
         }
+        Ok(())
     }
 
     /// Phase changes of a workspace's missions show up in its chat as system lines.
@@ -1320,29 +1383,47 @@ impl Actor {
     }
 
     /// Starts a lead turn for `msg` if idle, else queues it (at most `MAX_QUEUE`).
-    fn chat(&mut self, ws: WsId, text: &str) -> Result<String, String> {
-        let text = text.trim();
-        if text.is_empty() {
+    fn chat(&mut self, ws: WsId, mut text: Box<str>, files: &[Box<str>]) -> Result<String, String> {
+        if text.trim().is_empty() && files.is_empty() {
             return Err("the message is empty".into());
         }
-        text_ok(text, "the message")?;
+        if text.trim().len() != text.len() {
+            text = text.trim().into();
+        }
+        text_ok(&text, "the message")?;
         let i = self.ws_idx(ws)?;
-        let w = &mut self.workspaces[i];
-        if w.turn.is_some() {
-            if w.queue.len() >= lead::MAX_QUEUE {
-                return Err(format!(
-                    "the lead is busy and {} messages are already waiting",
-                    lead::MAX_QUEUE
-                ));
-            }
-            w.queue.push_back(text.into());
-            let queued = w.queue.len();
-            self.chat_line(ws, "user", text, None);
+        let busy = self.workspaces[i].turn.is_some();
+        if busy && self.workspaces[i].queue.len() >= lead::MAX_QUEUE {
+            return Err(format!(
+                "the lead is busy and {} messages are already waiting",
+                lead::MAX_QUEUE
+            ));
+        }
+        let mut msg = LeadMessage {
+            text,
+            files: Vec::new(),
+        };
+        let batch = if files.is_empty() {
+            None
+        } else {
+            let dir = self.paths.ws_dir(ws).join("files");
+            let batch = Batch::stage(&dir, files).map_err(|e| format!("chat attachment: {e}"))?;
+            msg.files = batch.absolute_files(&dir);
+            Some(batch)
+        };
+        self.record_chat(ws, "user", &msg.text, None, &msg.files)
+            .map_err(|e| format!("chat log: {e}"))?;
+        if let Some(batch) = batch {
+            batch.keep();
+        }
+        if busy {
+            let queue = &mut self.workspaces[i].queue;
+            queue.push_back(msg);
+            let queued = queue.len();
             self.lead_busy(i);
             return Ok(json!({ "ok": true, "queued": queued }).to_string());
         }
-        self.chat_line(ws, "user", text, None);
-        if let Err(e) = self.start_turn(i, text) {
+        if let Err(e) = self.start_turn(i, &msg) {
             self.chat_line(ws, "system", &format!("lead 시작 실패: {e}"), None);
             return Err(e);
         }
@@ -1385,7 +1466,7 @@ impl Actor {
     }
 
     /// Spawns one lead turn for `msg`; the workspace must be idle.
-    fn start_turn(&mut self, i: usize, msg: &str) -> Result<(), String> {
+    fn start_turn(&mut self, i: usize, msg: &LeadMessage) -> Result<(), String> {
         let ws = self.workspaces[i].cfg.clone();
         let lead_dir = self.paths.ws_dir(ws.id).join("lead");
         let io = |e: io::Error| format!("lead dir {}: {e}", lead_dir.display());
@@ -1397,9 +1478,14 @@ impl Actor {
         } else {
             Vec::new()
         };
-        let cmd = lead::command(&self.cfg, &ws, &lead_dir, &brief, &history, msg)
-            .map_err(|e| e.to_string())?;
+        let cmd = lead::command(
+            &self.cfg, &ws, &lead_dir, &brief, &history, &msg.text, &msg.files,
+        )
+        .map_err(|e| e.to_string())?;
         let mut env: Vec<(&str, OsString)> = vec![("DBOT_WORKSPACE", ws.id.to_string().into())];
+        if !msg.files.is_empty() && self.cfg.lead_cmd.is_some() {
+            env.push(("DBOT_LEAD_FILES", json!(msg.files).to_string().into()));
+        }
         if let Some(p) = &self.lead_path {
             env.push(("PATH", p.clone()));
         }

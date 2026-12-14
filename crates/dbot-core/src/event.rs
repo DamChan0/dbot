@@ -77,6 +77,7 @@ mod tests {
             status: ResultStatus::Failed,
             summary: "s".into(),
             files_changed: vec!["a.rs".into()],
+            files: vec!["screen.png".into()],
             verification: "v".into(),
             blockers: vec!["b".into()],
             slices: Some(vec![Slice {
@@ -179,6 +180,7 @@ mod tests {
             serde_json::from_str(r#"{"status":"done","summary":"s","verification":"v"}"#).unwrap();
         assert_eq!(r.status, ResultStatus::Done);
         assert!(r.files_changed.is_empty() && r.blockers.is_empty());
+        assert!(r.files.is_empty());
         assert!(r.slices.is_none() && !r.ui_change && r.failed_slices.is_empty());
     }
 

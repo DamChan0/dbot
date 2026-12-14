@@ -433,7 +433,11 @@ fn workspaces_and_chat_survive_a_restart() {
     let mut c = Client::new(&p);
     create_ws(&mut c, json!({"notes": "keep me"}));
     create_ws(&mut c, json!({"name": "second"}));
-    assert_eq!(chat(&mut c, "w1", "hello")["queued"], 0);
+    let png = root.join("picture.png");
+    std::fs::write(&png, b"image test").unwrap();
+    let req = json!({"op":"chat", "workspace":"w1", "text":"hello", "files":[png]});
+    assert_eq!(c.call(&req.to_string())["queued"], 0);
+    std::fs::remove_file(png).unwrap();
     wait_history(&mut c, "w1", |h| texts(h, "lead") == ["reply:hello"]);
     d.kill().unwrap();
     d.wait().unwrap();
@@ -450,6 +454,10 @@ fn workspaces_and_chat_survive_a_restart() {
     assert_eq!(names, [json!("demo"), json!("second")]);
     assert_eq!(s["workspaces"][0]["notes"], "keep me");
     let h = history(&mut c, "w1");
+    let attached = p.ws_dir(dbot_core::WsId(1)).join("files/0001-picture.png");
+    let user = h.iter().find(|m| m["role"] == "user").unwrap();
+    assert_eq!(user["files"], json!([attached]));
+    assert_eq!(std::fs::read(attached).unwrap(), b"image test");
     assert_eq!(
         (texts(&h, "user"), texts(&h, "lead")),
         (vec!["hello".to_owned()], vec!["reply:hello".to_owned()])
@@ -885,4 +893,77 @@ fn dbotd_help_prints_usage_instead_of_starting() {
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("usage: dbotd"));
     let o = run("--bogus");
     assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn concurrent_inbox_sends_publish_distinct_messages_and_notify_the_worker() {
+    use dbot_core::{MissionId, TaskId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config();
+    let cmd =
+        r#"while IFS= read -r line; do printf '%s\n' "$line" >> "$DBOT_TASK_DIR/notices"; done"#;
+    cfg.agents[0].cmd = vec!["sh".into(), "-c".into(), cmd.into(), "agent".into()];
+    let p = start_with(dir.path(), cfg);
+    let mut a = Client::new(&p);
+    let mut b = Client::new(&p);
+    assert_eq!(
+        a.call(r#"{"op":"create","title":"t","cwd":"/tmp"}"#)["ok"],
+        true
+    );
+    let task_dir = p.task_dir(MissionId(0), TaskId(0));
+    let inbox = task_dir.join("inbox");
+    let png = dir.path().join("picture.png");
+    let missing = dir.path().join("missing.png");
+    std::fs::write(&png, b"test png").unwrap();
+    let send = |text, files: Value| json!({"op":"send","task":0,"text":text,"files":files});
+    for files in [
+        json!(["relative.png"]),
+        json!([dir.path()]),
+        json!([png, missing]),
+        json!(vec![&png; 17]),
+    ] {
+        let r = a.call(&send("bad", files).to_string());
+        assert_eq!(r["ok"], false, "{r}");
+    }
+    assert!(std::fs::read_dir(&inbox).unwrap().next().is_none());
+    for (client, text) in [(&mut a, "first"), (&mut b, "second")] {
+        writeln!(client.0.get_mut(), "{}", send(text, json!([png]))).unwrap();
+    }
+    let mut mapped = [(a.line(), "first"), (b.line(), "second")];
+    mapped.sort_by_key(|(r, _)| r["seq"].as_u64());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let notices = loop {
+        let s = std::fs::read_to_string(task_dir.join("notices")).unwrap_or_default();
+        if s.lines().count() >= 2 {
+            break s;
+        }
+        assert!(Instant::now() < deadline, "missing notification: {s}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    for (i, (r, text)) in mapped.into_iter().enumerate() {
+        let seq = i + 1;
+        assert_eq!(r, json!({"ok":true, "seq":seq}));
+        let path = inbox.join(format!("{seq:04}.json"));
+        let m: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let file = format!("{seq:04}-picture.png");
+        assert_eq!(
+            (
+                m["seq"].clone(),
+                m["text"].clone(),
+                m["from"].clone(),
+                m["files"].clone()
+            ),
+            (json!(seq), json!(text), json!("user"), json!([file]))
+        );
+        assert_eq!(std::fs::read(inbox.join(file)).unwrap(), b"test png");
+        assert!(
+            notices.contains(&format!("Inbox message {seq:04}: read {}", path.display())),
+            "{notices}"
+        );
+    }
+    assert_eq!(a.call(r#"{"op":"cancel","mission":0}"#)["ok"], true);
+    let r = a.call(&send("finished", json!([])).to_string());
+    assert!(r["error"].as_str().unwrap().contains("not running"), "{r}");
+    assert!(!inbox.join("0003.json").exists());
 }

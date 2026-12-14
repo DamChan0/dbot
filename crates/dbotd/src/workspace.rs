@@ -123,6 +123,8 @@ pub struct ChatMsg<'a> {
     pub text: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mission: Option<MissionId>,
+    #[serde(skip_serializing_if = "<[Box<str>]>::is_empty")]
+    pub files: &'a [Box<str>],
 }
 
 pub fn now_ms() -> u64 {
@@ -293,6 +295,7 @@ mod tests {
                 role: "user",
                 text: &text,
                 mission: None,
+                files: &[],
             };
             append_chat(&paths, WsId(0), &m).unwrap();
         }

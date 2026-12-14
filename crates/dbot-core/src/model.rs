@@ -123,6 +123,9 @@ pub struct WorkerResult {
     pub summary: Box<str>,
     #[serde(default)]
     pub files_changed: Vec<Box<str>>,
+    /// Attachments reported by the worker, absolute or relative to the task dir.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Box<str>>,
     #[serde(default)]
     pub verification: Box<str>,
     #[serde(default)]
@@ -145,6 +148,7 @@ impl WorkerResult {
             status: ResultStatus::Failed,
             summary: summary.into(),
             files_changed: Vec::new(),
+            files: Vec::new(),
             verification: Box::default(),
             blockers: Vec::new(),
             slices: None,

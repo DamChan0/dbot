@@ -3,6 +3,7 @@
 pub mod actor;
 pub mod backend;
 pub mod config;
+mod inbox;
 pub mod ipc;
 pub mod lead;
 pub mod models;

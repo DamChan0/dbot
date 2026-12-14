@@ -79,6 +79,12 @@ pub fn render(role: Role, ctx: &PromptCtx<'_>, out: &mut String) {
         out.push('\n');
         out.push_str(ctx.feedback);
     }
+    let _ = write!(
+        out,
+        "\n## Inbox\nYour inbox is `{dir}/inbox/`. When a line says `Inbox message`, read the \
+         indicated JSON and the files it lists in the same directory (open images with your \
+         file/image reading tool), then continue your task.\n"
+    );
 
     let extra = match role {
         Role::Planner => {
@@ -103,6 +109,7 @@ to `{dir}/result.json` (`mv`). The engine reads only that file, never your termi
   \"status\": \"done | failed | blocked\",
   \"summary\": \"what you did or found\",
   \"files_changed\": [\"path\"],
+  \"files\": [\"attachment relative to the task directory, or an absolute path\"],
   \"verification\": \"commands you ran and their results\",
   \"blockers\": [\"what stops you\"]{extra}
 }}

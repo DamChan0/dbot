@@ -176,6 +176,7 @@ pub fn command(
     brief_text: &str,
     history: &[String],
     msg: &str,
+    files: &[Box<str>],
 ) -> io::Result<Cmd> {
     let s = |x: &str| x.to_owned();
     if let Some(c) = &cfg.lead_cmd {
@@ -187,6 +188,16 @@ pub fn command(
         });
     }
     let mut new_claude_id = None;
+    let msg = if files.is_empty() {
+        std::borrow::Cow::Borrowed(msg)
+    } else {
+        let mut prompt =
+            format!("{msg}\n\nAttached files (open images with your file/image reading tool):\n");
+        for f in files {
+            let _ = writeln!(prompt, "- {f:?}");
+        }
+        std::borrow::Cow::Owned(prompt)
+    };
     let extra = model_args(ws.lead_agent.cli(), &ws.model, ws.effort);
     let argv = match ws.lead_agent {
         LeadAgent::Omp => {
@@ -200,7 +211,7 @@ pub fn command(
                 s("--append-system-prompt"),
                 lead_dir.join("brief.md").display().to_string(),
                 s("--"),
-                s(msg),
+                msg.into_owned(),
             ]);
             a
         }
@@ -221,7 +232,7 @@ pub fn command(
                 }
             }
             a.extend(extra);
-            a.extend([s("--"), full_prompt(brief_text, &[], msg)]);
+            a.extend([s("--"), full_prompt(brief_text, &[], &msg)]);
             a
         }
         // `codex exec resume --last` picks the newest session of the folder, which the
@@ -235,7 +246,16 @@ pub fn command(
                 s("--skip-git-repo-check"),
             ];
             a.extend(extra);
-            a.extend([s("--"), full_prompt(brief_text, history, msg)]);
+            for path in files.iter().filter(|p| {
+                Path::new(p.as_ref()).extension().is_some_and(|ext| {
+                    ["png", "jpg", "jpeg", "gif", "webp"]
+                        .iter()
+                        .any(|e| ext.eq_ignore_ascii_case(e))
+                })
+            }) {
+                a.extend([s("-i"), path.to_string()]);
+            }
+            a.extend([s("--"), full_prompt(brief_text, history, &msg)]);
             a
         }
     };
@@ -370,11 +390,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::default();
         let w = ws(LeadAgent::Omp);
-        let first = command(&cfg, &w, dir.path(), "b", &[], "hi").unwrap().argv;
+        let first = command(&cfg, &w, dir.path(), "b", &[], "hi", &[])
+            .unwrap()
+            .argv;
         assert!(!first.contains(&"-c".to_owned()), "{first:?}");
         assert_eq!(first.last().unwrap(), "hi");
         fs::write(dir.path().join("2026_abc.jsonl"), "").unwrap();
-        let next = command(&cfg, &w, dir.path(), "b", &[], "hi").unwrap().argv;
+        let next = command(&cfg, &w, dir.path(), "b", &[], "hi", &[])
+            .unwrap()
+            .argv;
         assert!(next.contains(&"-c".to_owned()), "{next:?}");
     }
 
@@ -382,16 +406,43 @@ mod tests {
     fn claude_resumes_the_stored_id_and_codex_gets_history() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::default();
-        let c = command(&cfg, &ws(LeadAgent::Claude), dir.path(), "b", &[], "hi").unwrap();
+        let c = command(
+            &cfg,
+            &ws(LeadAgent::Claude),
+            dir.path(),
+            "b",
+            &[],
+            "hi",
+            &[],
+        )
+        .unwrap();
         let id = c.new_claude_id.clone().unwrap();
         assert!(c.argv.windows(2).any(|w| w == ["--session-id", &id]));
         fs::write(dir.path().join("claude.id"), format!("{id}\n")).unwrap();
-        let c = command(&cfg, &ws(LeadAgent::Claude), dir.path(), "b", &[], "hi").unwrap();
+        let c = command(
+            &cfg,
+            &ws(LeadAgent::Claude),
+            dir.path(),
+            "b",
+            &[],
+            "hi",
+            &[],
+        )
+        .unwrap();
         assert!(c.new_claude_id.is_none());
         assert!(c.argv.windows(2).any(|w| w == ["--resume", &id]));
 
         let hist = vec![r#"{"role":"user","text":"earlier question"}"#.to_owned()];
-        let c = command(&cfg, &ws(LeadAgent::Codex), dir.path(), "b", &hist, "now").unwrap();
+        let c = command(
+            &cfg,
+            &ws(LeadAgent::Codex),
+            dir.path(),
+            "b",
+            &hist,
+            "now",
+            &[],
+        )
+        .unwrap();
         let prompt = c.argv.last().unwrap();
         assert!(prompt.contains("user: earlier question") && prompt.ends_with("now\n"));
     }
@@ -409,18 +460,24 @@ mod tests {
             ),
         ] {
             let mut w = ws(agent);
-            let plain = command(&cfg, &w, dir.path(), "b", &[], "hi").unwrap().argv;
+            let plain = command(&cfg, &w, dir.path(), "b", &[], "hi", &[])
+                .unwrap()
+                .argv;
             // Defaults add nothing.
             assert!(!plain.iter().any(|x| flags[..3].contains(&x.as_str())));
             w.model = "m1".into();
             w.effort = Effort::High;
-            let a = command(&cfg, &w, dir.path(), "b", &[], "hi").unwrap().argv;
+            let a = command(&cfg, &w, dir.path(), "b", &[], "hi", &[])
+                .unwrap()
+                .argv;
             let sep = a.iter().position(|x| x == "--").unwrap();
             assert!(a[..sep].windows(4).any(|x| x == flags), "{a:?}");
             assert_eq!(a.len(), plain.len() + 4);
             w.model = "".into();
             w.effort = Effort::Low;
-            let a = command(&cfg, &w, dir.path(), "b", &[], "hi").unwrap().argv;
+            let a = command(&cfg, &w, dir.path(), "b", &[], "hi", &[])
+                .unwrap()
+                .argv;
             assert_eq!(a.len(), plain.len() + 2, "{a:?}");
         }
         // A configured lead command (tests, the fake lead) is left alone.
@@ -430,7 +487,9 @@ mod tests {
         };
         let mut w = ws(LeadAgent::Omp);
         w.model = "m1".into();
-        let a = command(&cfg, &w, dir.path(), "b", &[], "hi").unwrap().argv;
+        let a = command(&cfg, &w, dir.path(), "b", &[], "hi", &[])
+            .unwrap()
+            .argv;
         assert_eq!(a, ["echo", "hi"]);
     }
 
@@ -461,7 +520,7 @@ mod tests {
         let sel = "nvidia/abacusai/dracarys-llama-3_1-70b-instruct";
         let mut w = ws(LeadAgent::Omp);
         w.model = sel.into();
-        let a = command(&Config::default(), &w, dir.path(), "b", &[], "hi")
+        let a = command(&Config::default(), &w, dir.path(), "b", &[], "hi", &[])
             .unwrap()
             .argv;
         let sep = a.iter().position(|x| x == "--").unwrap();
@@ -470,5 +529,46 @@ mod tests {
         assert_eq!(worker_args(&cmd, &w), ["--model", sel]);
         // Another CLI would not know the name.
         assert!(worker_args(&["claude".into()], &w).is_empty());
+    }
+
+    #[test]
+    fn lead_prompts_name_files_and_codex_attaches_only_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [
+            "/tmp/shot.PNG".into(),
+            "/tmp/notes.txt".into(),
+            "/tmp/map.webp".into(),
+        ];
+        for agent in [LeadAgent::Omp, LeadAgent::Claude, LeadAgent::Codex] {
+            let cmd = command(
+                &Config::default(),
+                &ws(agent),
+                dir.path(),
+                "b",
+                &[],
+                "inspect",
+                &files,
+            )
+            .unwrap();
+            let prompt = cmd.argv.last().unwrap();
+            assert!(
+                prompt.contains("Attached files")
+                    && files.iter().all(|f| prompt.contains(f.as_ref()))
+            );
+            let images: Vec<_> = cmd
+                .argv
+                .windows(2)
+                .filter(|w| w[0] == "-i")
+                .map(|w| w[1].as_str())
+                .collect();
+            assert_eq!(
+                images,
+                if agent == LeadAgent::Codex {
+                    &["/tmp/shot.PNG", "/tmp/map.webp"][..]
+                } else {
+                    &[][..]
+                }
+            );
+        }
     }
 }

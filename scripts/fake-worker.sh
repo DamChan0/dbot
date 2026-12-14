@@ -4,6 +4,7 @@
 #   DBOT_FAKE_DELAY     seconds before reporting (default 1)
 #   DBOT_FAKE_QA_FAILS  qa_verify fails slice 0 while DBOT_ROUND < this (default 1)
 #   DBOT_FAKE_SLICES    slices the planner reports (default 2; files a.txt, b.txt, f2.txt, ...)
+#   DBOT_FAKE_WAIT_INBOX  planner waits for this many inbox messages, copies their files (needs jq)
 set -eu
 dir=${DBOT_TASK_DIR:?}
 round=${DBOT_ROUND:-0}
@@ -15,6 +16,25 @@ file_of() {
     case $1 in 0) echo a.txt ;; 1) echo b.txt ;; *) echo "f$1.txt" ;; esac
 }
 n=${DBOT_FAKE_SLICES:-2}
+
+if [ "$DBOT_ROLE" = planner ] && [ "${DBOT_FAKE_WAIT_INBOX:-0}" -gt 0 ]; then
+    i=0
+    received='[]'
+    while [ "$i" -lt "$DBOT_FAKE_WAIT_INBOX" ] && IFS= read -r line; do
+        case $line in
+            "Inbox message "*": read "*)
+                msg=${line#*: read }
+                msg=${msg% \(attachments listed there are files in the same dir\).}
+                jq -er '.files[]' "$msg" | while IFS= read -r file; do
+                    cp --reflink=auto -- "$dir/inbox/$file" "$PWD/$file" || exit
+                done
+                received=$(jq -c --argjson prior "$received" --arg cwd "$PWD" \
+                    '$prior + (.files | map($cwd + "/" + .))' "$msg")
+                i=$((i + 1))
+                ;;
+        esac
+    done
+fi
 
 case $DBOT_ROLE in
 planner)
@@ -45,5 +65,8 @@ qa_verify)
     ;;
 esac
 
+if [ -n "${received:-}" ]; then
+    json=$(printf '%s\n' "$json" | jq -c --argjson files "$received" '. + {files: $files}')
+fi
 printf '%s\n' "$json" > "$dir/result.json.tmp"
 mv "$dir/result.json.tmp" "$dir/result.json"

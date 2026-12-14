@@ -58,6 +58,13 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
+    /// Deliver a message and optional files to a running worker's inbox.
+    Send {
+        task: u32,
+        text: String,
+        #[arg(long = "file", value_name = "PATH")]
+        files: Vec<String>,
+    },
     /// Cancel a mission and stop its workers.
     Cancel { mission: u16 },
     /// Print the recent output of a PTY session.
@@ -72,6 +79,8 @@ enum Cmd {
         /// Workspace id (w0).
         workspace: String,
         text: String,
+        #[arg(long = "file", value_name = "PATH")]
+        files: Vec<String>,
     },
     /// Show AI usage limits.
     Usage {
@@ -171,7 +180,11 @@ fn main() -> ExitCode {
             json!({"op": "create", "title": title, "cwd": cwd, "workspace": workspace})
         }
         Cmd::Ws { cmd } => return ws(&paths, cmd),
-        Cmd::Chat { workspace, text } => return chat(&paths, &workspace, &text),
+        Cmd::Chat {
+            workspace,
+            text,
+            files,
+        } => return chat(&paths, &workspace, &text, &files),
         Cmd::Usage { refresh } => {
             return match call(&paths, &json!({"op": "usage", "refresh": refresh})) {
                 Ok(v) => {
@@ -202,6 +215,9 @@ fn main() -> ExitCode {
         Cmd::Answer { task, text, force } => {
             json!({"op": "answer", "task": task, "text": text, "force": force})
         }
+        Cmd::Send { task, text, files } => {
+            json!({"op": "send", "task": task, "text": text, "files": files})
+        }
         Cmd::Cancel { mission } => json!({"op": "cancel", "mission": mission}),
         Cmd::Tail { session } => {
             return match call(&paths, &json!({"op": "tail", "session": session})) {
@@ -219,6 +235,9 @@ fn main() -> ExitCode {
         Ok(v) => {
             if let Some(m) = v["mission"].as_u64() {
                 println!("mission {m}");
+            }
+            if let Some(seq) = v["seq"].as_u64() {
+                println!("inbox {seq:04}");
             }
             for w in v["warnings"].as_array().into_iter().flatten() {
                 eprintln!("dbot: warning: {}", w.as_str().unwrap_or_default());
@@ -284,14 +303,14 @@ fn ws(paths: &Paths, cmd: WsCmd) -> ExitCode {
 }
 
 /// Sends the message, then prints the lead's replies until it is idle again.
-fn chat(paths: &Paths, workspace: &str, text: &str) -> ExitCode {
-    match chat_inner(paths, workspace, text) {
+fn chat(paths: &Paths, workspace: &str, text: &str, files: &[String]) -> ExitCode {
+    match chat_inner(paths, workspace, text, files) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(e),
     }
 }
 
-fn chat_inner(paths: &Paths, workspace: &str, text: &str) -> Result<(), String> {
+fn chat_inner(paths: &Paths, workspace: &str, text: &str, files: &[String]) -> Result<(), String> {
     // Subscribed before sending, so no reply is missed.
     let mut sub = connect(paths)?;
     writeln!(sub, "{}", json!({"op": "subscribe"})).map_err(|e| e.to_string())?;
@@ -300,7 +319,7 @@ fn chat_inner(paths: &Paths, workspace: &str, text: &str) -> Result<(), String> 
     sub.read_line(&mut line).map_err(|e| e.to_string())?; // snapshot
     call(
         paths,
-        &json!({"op": "chat", "workspace": workspace, "text": text}),
+        &json!({"op": "chat", "workspace": workspace, "text": text, "files": files}),
     )?;
     let mut busy_seen = false;
     loop {

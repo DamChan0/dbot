@@ -58,6 +58,8 @@ pub enum Req {
     Chat {
         workspace: WsId,
         text: Box<str>,
+        #[serde(default)]
+        files: Vec<Box<str>>,
     },
     #[serde(rename = "chat_stop")]
     ChatStop {
@@ -102,6 +104,13 @@ pub enum Req {
         /// Type into the session even though the task has no pending question.
         #[serde(default)]
         force: bool,
+    },
+    /// Publish a message in a running worker's inbox and notify its session.
+    Send {
+        task: TaskId,
+        text: Box<str>,
+        #[serde(default)]
+        files: Vec<Box<str>>,
     },
     Cancel {
         mission: MissionId,
