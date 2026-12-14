@@ -17,7 +17,7 @@ dbot-core = { path = "../../../crates/dbot-core" }
 dbotd = { path = "../../../crates/dbotd" }
 notify = "9"
 serde_json = "1"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 
 [profile.release]

@@ -11,12 +11,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, Once, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dbot_core::{MissionId, TaskId, WsId};
+use dbot_core::{MissionId, TaskId};
 use dbotd::paths::Paths;
 use notify::{RecursiveMode, Watcher};
 use serde_json::Value;
 use tauri::ipc::InvokeBody;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Every line the daemon streams (snapshot first, then events/activity), as raw JSON text.
 const LINE: &str = "dbot:line";
@@ -65,33 +65,52 @@ fn stream(app: AppHandle, paths: Paths) {
 /// Async so a slow reply (`usage` shells out) never blocks the UI thread.
 #[tauri::command]
 async fn request(paths: State<'_, Paths>, req: Value) -> Result<Value, String> {
-    let op = req["op"].as_str().unwrap_or_default().to_string();
+    let op = req["op"].as_str().unwrap_or_default();
     if !matches!(
-        op.as_str(),
-        "approve" | "reject" | "answer" | "cancel" | "retry" | "tail" | "open" | "ws_create" | "ws_update" | "ws_delete" | "chat" | "chat_stop" | "chat_history" | "usage" | "models"
+        op,
+        "approve"
+            | "reject"
+            | "answer"
+            | "send"
+            | "cancel"
+            | "retry"
+            | "tail"
+            | "open"
+            | "ws_create"
+            | "ws_update"
+            | "ws_delete"
+            | "chat"
+            | "chat_stop"
+            | "chat_history"
+            | "usage"
+            | "models"
     ) {
         return Err(format!("operation {op:?} is not available in the GUI"));
     }
     let sock = paths.socket.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut s = UnixStream::connect(&sock).map_err(|e| format!("dbotd: {e}"))?;
-        // `usage` and `models` shell out to omp (up to 30 s in the engine).
-        s.set_read_timeout(Some(Duration::from_secs(40)))
-            .map_err(|e| e.to_string())?;
-        writeln!(s, "{req}").map_err(|e| e.to_string())?;
-        let mut line = String::new();
-        BufReader::new(s)
-            .read_line(&mut line)
-            .map_err(|e| e.to_string())?;
-        let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-        if v["ok"] == false {
-            return Err(v["error"].as_str().unwrap_or("error").to_string());
-        }
-        Ok(v)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || roundtrip(&sock, &req))
+        .await
+        .map_err(|e| e.to_string())?
 }
+
+fn roundtrip(sock: &Path, req: &Value) -> Result<Value, String> {
+    let mut s = UnixStream::connect(sock).map_err(|e| format!("dbotd: {e}"))?;
+    // `usage` and `models` shell out to omp (up to 30 s in the engine).
+    s.set_read_timeout(Some(Duration::from_secs(40)))
+        .map_err(|e| e.to_string())?;
+    writeln!(s, "{req}").map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    BufReader::new(s)
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    if v["ok"] == false {
+        return Err(v["error"].as_str().unwrap_or("error").to_string());
+    }
+    Ok(v)
+}
+
+mod attachments;
 
 /// The prompt a task's worker received (read-only, size-capped).
 #[tauri::command]
@@ -106,7 +125,7 @@ fn prompt(paths: State<'_, Paths>, mission: u32, task: u32) -> Result<String, St
     Ok(text)
 }
 
-/// Mirrored by `MAX_ATTACHMENT` in `src/lib/Chat.svelte`.
+/// Mirrored by `MAX_ATTACHMENT` in `src/lib/AttachmentDraft.svelte`.
 const MAX_ATTACHMENT: usize = 20 * 1024 * 1024;
 
 /// Writes `bytes` to a new file in `dir`. `name` can only ever be a plain file name: the
@@ -120,10 +139,10 @@ fn write_attachment(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, Str
         return Err("첨부는 20 MiB까지 가능합니다".into());
     }
     let held = open_real_dir(dir)?;
-    let ms = SystemTime::now()
+    let ticks = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let file = format!("{ms}-{name}");
+        .map_or(0, |d| d.as_nanos());
+    let file = format!("{ticks}-{name}");
     create_in(&held, dir, &file, bytes)?;
     Ok(dir.join(file))
 }
@@ -139,7 +158,10 @@ fn open_real_dir(dir: &Path) -> Result<std::fs::File, String> {
         _ => {}
     }
     let held = std::fs::File::open(dir).map_err(err)?;
-    let (h, p) = (held.metadata().map_err(err)?, dir.symlink_metadata().map_err(err)?);
+    let (h, p) = (
+        held.metadata().map_err(err)?,
+        dir.symlink_metadata().map_err(err)?,
+    );
     if !p.is_dir() || (h.dev(), h.ino()) != (p.dev(), p.ino()) {
         return Err(format!("{}: 폴더가 아닙니다", dir.display()));
     }
@@ -168,10 +190,12 @@ fn create_in(held: &std::fs::File, dir: &Path, file: &str, bytes: &[u8]) -> Resu
         .map_err(|e| format!("{}: {e}", dir.join(file).display()))
 }
 
-/// Pasted clipboard data (a screenshot) has no path the lead could read: store it under the
-/// session and return the path. The bytes are the raw body; `workspace` and `name` are headers.
+/// Writes pasted data to the runtime paste directory. `name` is an IPC header.
 #[tauri::command]
-fn save_attachment(paths: State<'_, Paths>, request: tauri::ipc::Request<'_>) -> Result<String, String> {
+fn save_attachment(
+    paths: State<'_, Paths>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
     let header = |k: &str| {
         request
             .headers()
@@ -179,7 +203,7 @@ fn save_attachment(paths: State<'_, Paths>, request: tauri::ipc::Request<'_>) ->
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
     };
-    let dir = attachments_dir(&paths, header("workspace").parse()?)?;
+    let dir = paste_dir(&paths)?;
     let bytes: Cow<[u8]> = match request.body() {
         InvokeBody::Raw(b) => Cow::Borrowed(b),
         // Where the webview cannot send a request body, Tauri falls back to a JSON number array.
@@ -197,12 +221,11 @@ fn save_attachment(paths: State<'_, Paths>, request: tauri::ipc::Request<'_>) ->
     Ok(path.to_string_lossy().into_owned())
 }
 
-fn attachments_dir(paths: &Paths, ws: WsId) -> Result<PathBuf, String> {
-    let ws_dir = paths.ws_dir(ws);
-    if !ws_dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        return Err(format!("세션 {ws}이 없습니다"));
-    }
-    Ok(ws_dir.join("attachments"))
+fn paste_dir(paths: &Paths) -> Result<PathBuf, String> {
+    let run = paths.socket.parent().ok_or("런타임 폴더가 없습니다")?;
+    let dbot = run.join("dbot");
+    open_real_dir(&dbot)?;
+    Ok(dbot.join("paste"))
 }
 
 /// What the system clipboard holds that a message can carry: copied files as their paths,
@@ -240,8 +263,8 @@ fn request_clipboard(done: impl FnOnce(Clip) + 'static) {
 /// `async`: runs off the main thread, which must stay free to deliver the clipboard answer
 /// this waits for.
 #[tauri::command(async)]
-fn paste_attachments(app: AppHandle, paths: State<'_, Paths>, workspace: WsId) -> Result<Vec<String>, String> {
-    let dir = attachments_dir(&paths, workspace)?;
+fn paste_attachments(app: AppHandle, paths: State<'_, Paths>) -> Result<Vec<String>, String> {
+    let dir = paste_dir(&paths)?;
     let (tx, rx) = mpsc::channel();
     app.run_on_main_thread(move || {
         request_clipboard(move |clip| {
@@ -251,7 +274,11 @@ fn paste_attachments(app: AppHandle, paths: State<'_, Paths>, workspace: WsId) -
     .map_err(|e| e.to_string())?;
     let (files, image) = rx.recv().map_err(|e| e.to_string())??;
     match image {
-        Some(png) => Ok(vec![write_attachment(&dir, "clipboard.png", &png)?.to_string_lossy().into_owned()]),
+        Some(png) => Ok(vec![
+            write_attachment(&dir, "clipboard.png", &png)?
+                .to_string_lossy()
+                .into_owned(),
+        ]),
         None => Ok(files),
     }
 }
@@ -275,7 +302,8 @@ fn dbot_bin() -> std::path::PathBuf {
     let beside = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("dbot")));
-    let local = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/bin/dbot"));
+    let local =
+        std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/bin/dbot"));
     [beside, local]
         .into_iter()
         .flatten()
@@ -314,7 +342,11 @@ fn spawn_engine(eng: &Engine, paths: &Paths, fake: bool) -> Result<(), String> {
 
 /// Starts `dbot daemon` once if nothing listens on the socket.
 #[tauri::command]
-async fn engine_ensure(paths: State<'_, Paths>, eng: State<'_, Engine>, fake: bool) -> Result<(), String> {
+async fn engine_ensure(
+    paths: State<'_, Paths>,
+    eng: State<'_, Engine>,
+    fake: bool,
+) -> Result<(), String> {
     if UnixStream::connect(&paths.socket).is_ok() {
         return Ok(());
     }
@@ -323,7 +355,11 @@ async fn engine_ensure(paths: State<'_, Paths>, eng: State<'_, Engine>, fake: bo
 
 /// Restarts the engine this app started (fake-mode toggle).
 #[tauri::command]
-async fn engine_restart(paths: State<'_, Paths>, eng: State<'_, Engine>, fake: bool) -> Result<(), String> {
+async fn engine_restart(
+    paths: State<'_, Paths>,
+    eng: State<'_, Engine>,
+    fake: bool,
+) -> Result<(), String> {
     let old = eng.0.lock().map_err(|e| e.to_string())?.take();
     let Some(mut old) = old else {
         return Err("이 엔진은 앱 밖에서 시작되어 여기서 재시작할 수 없습니다".into());
@@ -341,7 +377,7 @@ fn main() {
             // wry turns WebKitGTK preedit off, so fcitx5 draws the syllable being composed
             // (Hangul) in its own popup: a white box under the field. Compose inline instead.
             #[cfg(target_os = "linux")]
-            if let Some(w) = tauri::Manager::get_webview_window(app, "main") {
+            if let Some(w) = app.get_webview_window("main") {
                 w.with_webview(|wv| {
                     use webkit2gtk::{InputMethodContextExt, WebViewExt};
                     if let Some(ctx) = wv.inner().input_method_context() {
@@ -359,6 +395,8 @@ fn main() {
             prompt,
             save_attachment,
             paste_attachments,
+            attachments::attachment_previews,
+            attachments::open_attachment,
             engine_ensure,
             engine_restart
         ])
@@ -380,7 +418,15 @@ mod tests {
         assert!(path.to_string_lossy().ends_with("-image.png"));
         assert_eq!(std::fs::read(&path).unwrap(), b"png");
 
-        for bad in ["", "../x.png", "a/b.png", "/etc/passwd", "a\\b", "한글.png", "a b"] {
+        for bad in [
+            "",
+            "../x.png",
+            "a/b.png",
+            "/etc/passwd",
+            "a\\b",
+            "한글.png",
+            "a b",
+        ] {
             assert!(write_attachment(&dir, bad, b"x").is_err(), "{bad:?}");
         }
         assert!(write_attachment(&dir, "big.bin", &vec![0; MAX_ATTACHMENT + 1]).is_err());

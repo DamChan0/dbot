@@ -75,6 +75,32 @@ target/release/dbot cancel 0
 they edit files and run commands in `--cwd` without asking. The prompt forbids push, deploy,
 ssh, scp and rsync, but nothing enforces it: use a repo you can reset, and review the diff.
 
+## File inbox and attachments
+
+```sh
+dbot send 0 "Review this screenshot" --file /tmp/screen.png
+dbot chat w0 "What does this show?" --file /tmp/screen.png --file /tmp/context.txt
+```
+
+`send` works only while the worker is running. It saves an inbox message, then notifies
+the worker's PTY or Orca session. `answer` still replies directly to an outstanding question.
+Repeat `--file` up to 16 times: use absolute paths to regular files, not symlinks.
+The daemon first tries a hard link, then copies if linking is unavailable. A hard-linked
+attachment shares the original inode: do not edit the original in place if you want to
+preserve what you sent.
+
+- Worker inbox: `missions/<m>/tasks/<t>/inbox/` under `$XDG_STATE_HOME/dbot/`. Each
+  `NNNN.json` records text and the names of files stored alongside it.
+- Lead chat: `workspaces/<w>/files/` under the same state directory. Saved paths appear in
+  `chat.jsonl` and in the lead's prompt. Codex also receives `-i` for each supported image.
+  A custom `lead_cmd` instead receives a JSON array in `DBOT_LEAD_FILES` when files are attached.
+- The desktop chat and worker inbox accept a file picker, drag-and-drop, and clipboard images.
+  Pasted images are staged under `$XDG_RUNTIME_DIR/dbot/paste/` (state dir fallback).
+  Worker `result.json` can list attachments in `files` (absolute paths or relative to the
+  task dir). The desktop result tab shows image thumbnails and file buttons.
+- Fake daemon: set `DBOT_FAKE_WAIT_INBOX=1` to make the fake planner wait for one inbox
+  message and copy its attachments to its working directory (requires `jq`).
+
 ## Workspaces and the lead
 
 A workspace is a folder (or a git worktree), notes for the agents, context files and a *lead*
@@ -173,10 +199,9 @@ Built-in agents: `omp` (`omp --auto-approve`), `claude` (`claude --dangerously-s
 
 ## Desktop app
 
-`apps/dbot-gui` is a Tauri 2 + Svelte viewer: mission list, phase stepper, live task graph,
-session output/prompt/result. Its only actions are approve, reject, answer and cancel. It attaches
-to the running daemon's socket (`subscribe`) and updates from pushed events; start the daemon first
-(`dbot daemon`, or any `dbot` command). It is not part of the cargo workspace.
+`apps/dbot-gui` is a Tauri 2 + Svelte app: workspace chat, live task graph, and worker
+output, prompts, results, and inbox. It attaches to the daemon's socket (`subscribe`)
+and updates from pushed events. It is not part of the Cargo workspace.
 
 ```sh
 cd apps/dbot-gui

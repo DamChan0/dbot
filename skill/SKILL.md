@@ -25,12 +25,13 @@ dbot mission create "<goal with acceptance criteria>" --cwd <repo>   # prints "m
 dbot status                    # every mission and its tasks; --json for the full snapshot
 dbot approve N | dbot reject N "<reason>"
 dbot answer <task> "<text>"    # reply when status shows "asks: ..." (--force without a question)
+dbot send <task> "<message>" --file /absolute/path  # running worker's inbox; repeat --file up to 16
 dbot retry <task>              # run a failed/blocked/stalled task again; resumes a blocked mission
 dbot tail <session>            # recent terminal output of a PTY worker
 dbot cancel N
 dbot ws create <name> --cwd <repo> [--branch b] [--notes "..."] [--context file]...   # workspace w0, w1...
 dbot ws list | dbot ws rm <w>  # rm keeps the folder/worktree; refused while a mission runs
-dbot chat <w> "<message>"      # talk to the workspace's lead; it may start a mission
+dbot chat <w> "<message>" [--file /absolute/path]  # talk to the lead; may start a mission
 dbot mission create "<goal>" --workspace <w>   # or env DBOT_WORKSPACE; --cwd defaults to the workspace's
 dbot usage [--refresh]         # AI usage limits (omp usage -j, cached 2 min)
 ```

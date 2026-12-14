@@ -1,8 +1,7 @@
 <script>
-  import { invoke } from '@tauri-apps/api/core';
-  import { getCurrentWebview } from '@tauri-apps/api/webview';
-  import { open } from '@tauri-apps/plugin-dialog';
   import { tick } from 'svelte';
+  import AttachmentDraft from './AttachmentDraft.svelte';
+  import AttachmentList from './AttachmentList.svelte';
   import MissionCard from './MissionCard.svelte';
   import { parse, inline } from './md.js';
   import { store } from './state.svelte.js';
@@ -17,13 +16,12 @@
     return last;
   });
 
-  /** Mirrors MAX_ATTACHMENT in src-tauri/src/main.rs. */
-  const MAX_ATTACHMENT = 20 * 1024 * 1024;
-
   let text = $state('');
   /** Absolute paths: the lead is a CLI agent that reads files itself. */
   let files = $state([]);
   let dragging = $state(false);
+  let composer = $state();
+  let draft = $state();
   let box = $state();
   let list = $state();
   let stick = true;
@@ -34,73 +32,18 @@
     box.style.height = `${Math.min(box.scrollHeight, 200)}px`;
   };
 
-  const base = (p) => p.split('/').filter(Boolean).at(-1) ?? p;
-  const attach = (paths) => {
-    for (const p of paths) if (!files.includes(p)) files.push(p);
-  };
-
-  async function pick() {
-    const picked = await open({ multiple: true, directory: false, title: 'BOT에게 보낼 파일', defaultPath: ws.cwd || undefined });
-    attach([picked].flat().filter(Boolean));
-  }
-
-  /** Clipboard data (a screenshot) has no path: the shell saves it under the session and returns one. */
-  async function paste(e) {
-    // Text that carries a file too (a copied file's path, a spreadsheet cell) pastes as text.
-    if (e.clipboardData.getData('text/plain')) return;
-    const pasted = [...e.clipboardData.files];
-    const workspace = ws.id;
-    if (!pasted.length) {
-      // WebKitGTK hands the page no image and no copied file: the shell reads the clipboard.
-      try {
-        attach(await invoke('paste_attachments', { workspace }));
-      } catch (err) {
-        store.toast(String(err), 'error');
-      }
-      return;
-    }
-    e.preventDefault();
-    for (const f of pasted) {
-      if (f.size > MAX_ATTACHMENT) {
-        store.toast(`${f.name}: 첨부는 20 MiB까지 가능합니다`, 'error');
-        continue;
-      }
-      try {
-        const name = f.name.replace(/[^A-Za-z0-9._-]/g, '_') || 'file';
-        attach([await invoke('save_attachment', await f.arrayBuffer(), { headers: { workspace, name } })]);
-      } catch (err) {
-        store.toast(String(err), 'error');
-      }
-    }
-  }
-
-  // Tauri owns file drops on the window (the webview gets no HTML5 drop event).
-  $effect(() => {
-    const un = getCurrentWebview().onDragDropEvent(({ payload: p }) => {
-      // Disconnected: the composer is inert, so a drop must not fill it unseen.
-      if (box?.closest('[inert]')) return;
-      dragging = p.type === 'enter' || p.type === 'over';
-      if (p.type === 'drop') attach(p.paths);
-    });
-    return () => un.then((f) => f());
-  });
-
   async function send() {
-    const t = text;
+    const t = text.trim();
     const fs = files;
-    // The engine echoes this exact string; store.send matches its optimistic copy on it.
-    const body = [t.trim(), fs.length ? `첨부 파일:\n${fs.map((f) => `- ${f}`).join('\n')}` : ''].filter(Boolean).join('\n\n');
-    if (!body) return;
+    if (!t && !fs.length) return;
     text = '';
     files = [];
     await tick();
     grow();
-    if (!(await store.send(body))) {
+    if (!(await store.send(t, fs))) {
       // Put the draft back around whatever was written while the request was out.
-      const added = files;
       text = [t, text].filter(Boolean).join('\n');
-      files = fs;
-      attach(added);
+      files = [...new Set([...fs, ...files])];
       await tick();
       grow();
     }
@@ -184,7 +127,10 @@
         {/if}
       {:else}
         <div class="msg {m.role}" class:pending={m.pending}>
-          <div class="bubble">{@render rich(parse(m.text))}</div>
+          <div class="bubble">
+            {@render rich(parse(m.text))}
+            {#if m.files?.length}<AttachmentList files={m.files} workspace={ws.id} />{/if}
+          </div>
           <time>{time(m.ts)}</time>
         </div>
       {/if}
@@ -198,29 +144,14 @@
 
   <form
     class="composer"
+    bind:this={composer}
     class:dragging
     onsubmit={(e) => {
       e.preventDefault();
       send();
     }}
   >
-    {#if files.length}
-      <div class="chips">
-        {#each files as f (f)}
-          <span class="chip" title={f}>
-            <span class="name">{base(f)}</span>
-            <button
-              type="button"
-              aria-label="{base(f)} 제거"
-              onclick={() => {
-                files = files.filter((x) => x !== f);
-                box?.focus();
-              }}>×</button
-            >
-          </span>
-        {/each}
-      </div>
-    {/if}
+    <AttachmentDraft bind:this={draft} bind:files bind:dragging cwd={ws.cwd} region={composer} />
     <div class="row">
       <textarea
         class="input"
@@ -228,7 +159,7 @@
         bind:value={text}
         oninput={grow}
         onkeydown={key}
-        onpaste={paste}
+        onpaste={(e) => draft.paste(e)}
         rows="1"
         placeholder={ws.busy ? 'BOT이 일하는 중이에요. 보내면 순서를 기다립니다' : 'BOT에게 지시하기'}
         title="Enter 보내기, Shift+Enter 줄바꿈"
@@ -236,7 +167,7 @@
       ></textarea>
       <div class="side">
         {#if ws.queued > 0}<span class="queued" title="앞선 지시를 처리한 뒤 보냅니다">대기 {ws.queued}</span>{/if}
-        <button type="button" class="btn ghost" onclick={pick} title="파일을 끌어다 놓거나 이미지를 붙여넣어도 됩니다">파일 첨부</button>
+        <button type="button" class="btn ghost" onclick={() => draft.pick()} title="파일을 끌어다 놓거나 이미지를 붙여넣어도 됩니다">파일 첨부</button>
         {#if ws.busy}
           <button type="button" class="btn danger" onclick={() => store.act({ op: 'chat_stop', workspace: ws.id }, 'BOT을 멈췄어요')}>멈추기</button>
         {/if}
@@ -462,43 +393,5 @@
     background: var(--warning-tint);
     color: var(--warning);
     font-size: 12px;
-  }
-  /* Capped: many attachments scroll here instead of pushing the input out of the window. */
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--s2);
-    max-height: 96px;
-    overflow-y: auto;
-  }
-  .chip {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--s1);
-    max-width: 220px;
-    padding: 2px var(--s1) 2px var(--s3);
-    border-radius: 999px;
-    background: var(--surface-3);
-    font-size: 13px;
-  }
-  .chip .name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .chip button {
-    flex: none;
-    width: 22px;
-    height: 22px;
-    border: 0;
-    border-radius: 50%;
-    background: none;
-    color: var(--muted);
-    transition: background-color var(--dur-micro) var(--ease);
-  }
-  .chip button:hover {
-    background: var(--border-strong);
-    color: var(--text);
   }
 </style>

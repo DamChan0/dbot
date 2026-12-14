@@ -308,7 +308,7 @@ class Store {
 
   #pushChat(id, msg) {
     const list = (this.chats[id] ??= []);
-    if (msg.role === 'user') {
+    if (msg.role === 'user' && !msg.files?.length) {
       // The engine echoes our own message: replace the optimistic copy instead of doubling it.
       const i = list.findIndex((x) => x.pending && x.text === msg.text);
       if (i >= 0) list.splice(i, 1);
@@ -322,10 +322,12 @@ class Store {
     if (r && this.workspace(id)) this.chats[id] = r.messages.slice(-CHAT_CAP);
   }
 
-  async send(text) {
+  async send(text, files) {
     const id = this.ws;
     const t = text.trim();
-    if (id == null || !t) return false;
+    if (id == null || (!t && !files.length)) return false;
+    // Attachment paths change when stored. Render those messages from the engine's echo.
+    if (files.length) return !!(await this.act({ op: 'chat', workspace: id, text: t, files }));
     // Show it before the reply: the engine's Chat echo can overtake the reply and swaps this copy out.
     const ts = Date.now();
     (this.chats[id] ??= []).push({ ts, role: 'user', text: t, pending: true });

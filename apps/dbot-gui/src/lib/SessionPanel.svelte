@@ -1,6 +1,8 @@
 <script>
   import { invoke } from '@tauri-apps/api/core';
   import { fly } from 'svelte/transition';
+  import AttachmentDraft from './AttachmentDraft.svelte';
+  import AttachmentList from './AttachmentList.svelte';
   import { store, ROLE_LABEL, STATUS_LABEL, decodeB64, plainTail, isFinished, narrow, reducedMotion, shortId } from './state.svelte.js';
 
   let { taskId } = $props();
@@ -10,6 +12,12 @@
   let output = $state(null); // null = loading
   let prompt = $state(null);
   let answer = $state('');
+  let message = $state('');
+  let files = $state([]);
+  let draft = $state();
+  let composer = $state();
+  let dragging = $state(false);
+  let sending = $state(false);
   let outEl = $state();
 
   // Output: fetched on open, then again whenever the daemon reports new output for
@@ -59,6 +67,21 @@
     const text = answer.trim();
     if (!text) return;
     if (await store.act({ op: 'answer', task: taskId, text }, '답변을 보냈어요')) answer = '';
+  }
+
+  async function sendInbox(e) {
+    e.preventDefault();
+    const text = message.trim();
+    if (sending || (!text && !files.length)) return;
+    sending = true;
+    try {
+      if (await store.act({ op: 'send', task: taskId, text, files: [...files] }, '받은편지함에 보냈어요')) {
+        message = '';
+        files = [];
+      }
+    } finally {
+      sending = false;
+    }
   }
 
   const TABS = [
@@ -117,6 +140,17 @@
       </div>
     {/if}
 
+    {#if task.status === 'running' && store.connected}
+      <form class="inbox" class:dragging bind:this={composer} aria-label="워커 받은편지함" inert={sending} onsubmit={sendInbox}>
+        <textarea bind:value={message} rows="2" aria-label="워커에게 보낼 메시지" placeholder="워커 받은편지함에 메시지 보내기" onpaste={(e) => draft.paste(e)}></textarea>
+        <AttachmentDraft bind:this={draft} bind:files bind:dragging cwd={mission?.cwd} region={composer} />
+        <div class="inbox-actions">
+          <button class="btn sm ghost" type="button" onclick={() => draft.pick()}>파일 첨부</button>
+          <button class="btn sm primary" type="submit" disabled={!message.trim() && !files.length}>보내기</button>
+        </div>
+      </form>
+    {/if}
+
     <div class="tabs" role="tablist" aria-label="세션 보기">
       {#each TABS as [id, label] (id)}
         <button role="tab" aria-selected={tab === id} tabindex={tab === id ? 0 : -1} class:on={tab === id} onclick={() => (tab = id)} onkeydown={roving}>{label}</button>
@@ -148,6 +182,7 @@
           <pre class="term prose">{prompt}</pre>
         {/if}
       {:else if task.result}
+        {#if task.result.files?.length}<AttachmentList task={taskId} files={task.result.files} />{/if}
         <pre class="term json">{@html highlight(JSON.stringify(task.result, null, 2))}</pre>
       {:else}
         <p class="note">아직 result.json이 없어요.</p>
@@ -266,6 +301,13 @@
     display: grid;
     gap: var(--s2);
   }
+  .inbox {
+    margin: 0 var(--s5) var(--s4);
+    display: grid;
+    gap: var(--s2);
+  }
+  .inbox.dragging { outline: 2px dashed var(--accent); outline-offset: 4px; }
+  .inbox-actions { display: flex; justify-content: flex-end; gap: var(--s2); }
   textarea {
     font: inherit;
     color: var(--text);
