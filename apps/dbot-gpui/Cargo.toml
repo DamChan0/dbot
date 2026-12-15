@@ -1,0 +1,21 @@
+[package]
+name = "dbot-gpui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Native Dbot desktop client"
+
+[[bin]]
+name = "dbot-gpui"
+path = "src/main.rs"
+
+[dependencies]
+async-channel = "2"
+dbot-core.workspace = true
+dbotd.workspace = true
+gpui = "=0.2.2"
+gpui-component = "=0.5.1"
+notify.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
