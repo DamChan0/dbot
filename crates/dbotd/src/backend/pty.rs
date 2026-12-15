@@ -1,4 +1,4 @@
-//! Workers in PTYs owned by the engine (fallback when Orca is not running).
+//! Workers in PTYs owned by the engine.
 
 use std::io::{self, Read, Write};
 use std::time::{Duration, Instant};

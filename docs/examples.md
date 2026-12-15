@@ -1,6 +1,6 @@
-# Worked examples
+# Developer test mode: worked examples
 
-Outputs below are **fake-mode excerpts** from actual CLI runs. The fake worker emits canned results and can write demonstration files. Use disposable folders, not a real project. IDs are examples; use the IDs from your own daemon. The [desktop example](#7-create-a-mission-from-desktop-chat) uses the installed GUI.
+Outputs below are from actual CLI runs in **developer test mode**. The fake worker emits canned results and can write demonstration files. Use disposable folders, not a real project. IDs are examples; use the IDs from your own daemon. The [desktop example](#7-create-a-mission-from-desktop-chat) uses the installed GUI.
 
 ## Set up a sandbox
 
@@ -14,7 +14,7 @@ mkdir -p "$root"/{run,config/dbot,demo,a,b,c}
 printf '%s\n' 'backend="pty"' 'usage_cmd=["printf", "[]"]' > "$root/config/dbot/config.toml"
 ```
 
-In a second shell with these variables and `root`, start `dbot daemon --fake` in the foreground. Stop it with Ctrl+C when done. For examples 1–4 the captured runs used `DBOT_FAKE_DELAY=2` in the daemon environment.
+In a second shell with these variables and `root`, start `dbot daemon --fake` in the foreground (`dbotd --fake` or `DBOT_FAKE=1` also selects the scripted workers and lead). Stop it with Ctrl+C when done. `DBOT_FAKE_LEAD=1` selects only the scripted lead by default and lets tests opt into the `fake` worker in config. For examples 1–4 the captured runs used `DBOT_FAKE_DELAY=2` in the daemon environment. Set `DBOT_FAKE_MODE=crash` to exit without a result or `DBOT_FAKE_MODE=silent` to hang without printing.
 
 ## 1. Run a single task
 

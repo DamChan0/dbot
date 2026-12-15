@@ -1,11 +1,12 @@
 //! Full mission through the real daemon, PTY backend and the scripted fake worker.
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use dbotd::config::{BackendChoice, Config};
 use dbotd::paths::Paths;
 use serde_json::Value;
 
@@ -35,27 +36,24 @@ fn wait_phase(p: &Paths, want: &str) -> Value {
 
 #[test]
 fn e2e_full_mission_with_qa_retry() {
-    // SAFETY: set before the daemon spawns any thread; read by worker processes only.
-    unsafe {
-        std::env::set_var("DBOT_FAKE_DELAY", "0");
-        std::env::set_var("DBOT_FAKE_QA_FAILS", "1");
-    }
     let dir = tempfile::tempdir().unwrap();
     let work = dir.path().join("work");
     fs::create_dir_all(&work).unwrap();
-    let paths = Paths::under(dir.path());
-    let mut cfg = Config {
-        backend: BackendChoice::Pty,
-        ..Config::default()
-    };
-    cfg.use_fake();
-    let p = paths.clone();
-    std::thread::spawn(move || dbotd::actor::run_blocking(cfg, p));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while UnixStream::connect(&paths.socket).is_err() {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let config = dir.path().join("config/dbot");
+    fs::create_dir_all(&config).unwrap();
+    // Fail startup if DBOT_FAKE isn't honoured, rather than running a real agent.
+    fs::write(
+        config.join("config.toml"),
+        "impl_agent = \"test-mode-required\"\n",
+    )
+    .unwrap();
+    let (_daemon, paths) = common::Daemon::start(
+        dir.path(),
+        common::daemon_command(dir.path())
+            .env("DBOT_FAKE", "1")
+            .env("DBOT_FAKE_DELAY", "0")
+            .env("DBOT_FAKE_QA_FAILS", "1"),
+    );
 
     let req = serde_json::json!({"op": "create", "title": "two files", "cwd": work});
     assert_eq!(call(&paths, &req.to_string())["ok"], true);

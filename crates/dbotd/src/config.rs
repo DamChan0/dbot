@@ -6,16 +6,14 @@ use dbot_core::Role;
 use dbot_core::mission::Policy;
 use serde::{Deserialize, Deserializer};
 
-/// Bundled fake worker (canned results, no model): `impl_agent = "fake"`.
+/// Bundled development-test worker (canned results, no model).
 pub const FAKE_WORKER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/fake-worker.sh");
 /// Bundled fake lead: turns a chat message into `dbot mission create`.
-pub const FAKE_LEAD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/fake-lead.sh");
+const FAKE_LEAD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/fake-lead.sh");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BackendChoice {
-    /// herdr-core if its server answers, else Orca if its runtime is reachable, else PTY.
-    Auto,
     Pty,
     Orca,
     Herdr,
@@ -104,7 +102,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            backend: BackendChoice::Auto,
+            backend: BackendChoice::Pty,
             max_workers: 4,
             max_rounds: 3,
             task_timeout_min: 45,
@@ -157,7 +155,6 @@ fn default_agents() -> Vec<Agent> {
                 "--skip-git-repo-check",
             ]),
         ),
-        a("fake", &["sh", FAKE_WORKER], None),
     ]
 }
 
@@ -220,15 +217,21 @@ impl Config {
     }
 
     /// Workers and the lead all become the bundled fakes.
-    pub fn use_fake(&mut self) {
+    fn use_fake(&mut self) {
         self.impl_agent = "fake".into();
         self.review_agent = "fake".into();
-        self.use_fake_lead();
+        self.enable_fake();
     }
 
-    /// Only the lead becomes the bundled fake (`DBOT_FAKE_LEAD=1`).
-    pub fn use_fake_lead(&mut self) {
-        self.lead_cmd = Some(vec!["sh".into(), FAKE_LEAD.into()]);
+    fn enable_fake(&mut self) {
+        if !self.agents.iter().any(|a| a.name.as_ref() == "fake") {
+            self.agents.push(Agent {
+                name: "fake".into(),
+                cmd: argv(&["sh", FAKE_WORKER]),
+                oneshot_cmd: None,
+            });
+        }
+        self.lead_cmd = Some(argv(&["sh", FAKE_LEAD]));
     }
 
     /// Both agents must exist with a command, before any mission depends on them.
@@ -251,14 +254,24 @@ impl Config {
 
 /// Missing file = defaults. A file that does not parse is an error: falling back to the
 /// defaults would run the real agents with approvals off.
-pub fn load(path: &Path) -> Result<Config, String> {
+pub fn load(path: &Path, fake: bool) -> Result<Config, String> {
     let mut cfg: Config = match std::fs::read_to_string(path) {
         Ok(s) => toml::from_str(&s).map_err(|e| format!("{}: {e}", path.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Config::default(),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    if std::env::var_os("DBOT_FAKE_LEAD").is_some_and(|v| v == "1") {
-        cfg.use_fake_lead();
+    if fake || std::env::var_os("DBOT_FAKE").is_some_and(|v| v == "1") {
+        cfg.use_fake();
+    } else if std::env::var_os("DBOT_FAKE_LEAD").is_some_and(|v| v == "1") {
+        cfg.enable_fake();
+    } else if cfg.impl_agent.as_ref() == "fake"
+        || cfg.review_agent.as_ref() == "fake"
+        || cfg.agents.iter().any(|a| a.name.as_ref() == "fake")
+    {
+        return Err(format!(
+            "{}: agent \"fake\" is only available in developer test mode",
+            path.display()
+        ));
     }
     cfg.validate()
         .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -276,13 +289,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!((c.max_workers, c.max_rounds, c.ring_bytes), (2, 3, 65536));
-        assert_eq!(c.backend, BackendChoice::Auto);
+        assert_eq!(c.backend, BackendChoice::Pty);
         assert_eq!(c.agent_cmd("omp", Role::Impl).unwrap().len(), 2);
         assert!(c.agent_cmd("x", Role::Impl).is_some());
         assert!(c.agent_cmd("codex", Role::Impl).is_some());
+        assert!(c.agent_cmd("fake", Role::Impl).is_none());
         assert_eq!(c.agent_for(Role::QaReview), "codex");
         assert_eq!(c.timeout_action, TimeoutAction::Mark);
         assert_eq!((c.idle_nudge_min, c.minute), (10, Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn external_backends_require_explicit_config() {
+        for (value, expected) in [
+            ("pty", BackendChoice::Pty),
+            ("herdr", BackendChoice::Herdr),
+            ("orca", BackendChoice::Orca),
+        ] {
+            let cfg: Config = toml::from_str(&format!("backend = {value:?}")).unwrap();
+            assert_eq!(cfg.backend, expected);
+        }
     }
 
     #[test]
@@ -312,10 +338,11 @@ mod tests {
     fn broken_config_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("config.toml");
-        assert!(load(&p).is_ok(), "missing file = defaults");
+        assert!(load(&p, false).is_ok(), "missing file = defaults");
         for (bad, needle) in [
             ("max_workers = 300\n", "line 1"),
             ("backend = \"tmux\"\n", "line 1"),
+            ("backend = \"auto\"\n", "line 1"),
             ("max_workers =\n", "line 1"),
             ("plan_approval = true\nmax_worker = 1\n", "line 2"),
             ("[agents.x]\ncmdd = [\"x\"]\n", "line 2"),
@@ -323,7 +350,7 @@ mod tests {
             ("impl_agent = \"e\"\n[agents.e]\ncmd = []\n", "empty cmd"),
         ] {
             std::fs::write(&p, bad).unwrap();
-            let e = load(&p).unwrap_err();
+            let e = load(&p, false).unwrap_err();
             assert!(e.contains(needle), "{bad:?}: {e}");
         }
     }

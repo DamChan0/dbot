@@ -1,7 +1,9 @@
+mod common;
+
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use dbotd::config::{Agent, BackendChoice, Config};
@@ -393,31 +395,6 @@ fn workspace_roundtrip_and_events() {
     assert_eq!(create_ws(&mut c, json!({}))["workspace"]["id"], "w1");
 }
 
-/// A daemon process on its own XDG dirs, so it can be killed and started again.
-fn spawn_daemon(root: &Path) -> (Child, Paths) {
-    let child = Command::new(env!("CARGO_BIN_EXE_dbotd"))
-        .env("HOME", root)
-        .env("XDG_STATE_HOME", root.join("state"))
-        .env("XDG_RUNTIME_DIR", root.join("run"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let paths = Paths {
-        state: root.join("state/dbot"),
-        socket: root.join("run/dbot.sock"),
-        config: root.join("config/dbot/config.toml"),
-        data: root.join("data/dbot"),
-    };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while UnixStream::connect(&paths.socket).is_err() {
-        assert!(Instant::now() < deadline, "daemon did not start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    (child, paths)
-}
-
 #[test]
 fn workspaces_and_chat_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -429,7 +406,7 @@ fn workspaces_and_chat_survive_a_restart() {
         "lead_cmd = [\"sh\", \"-c\", \"echo reply:$1\", \"lead\"]\n",
     )
     .unwrap();
-    let (mut d, p) = spawn_daemon(root);
+    let (d, p) = common::Daemon::start(root, &mut common::daemon_command(root));
     let mut c = Client::new(&p);
     create_ws(&mut c, json!({"notes": "keep me"}));
     create_ws(&mut c, json!({"name": "second"}));
@@ -439,10 +416,9 @@ fn workspaces_and_chat_survive_a_restart() {
     assert_eq!(c.call(&req.to_string())["queued"], 0);
     std::fs::remove_file(png).unwrap();
     wait_history(&mut c, "w1", |h| texts(h, "lead") == ["reply:hello"]);
-    d.kill().unwrap();
-    d.wait().unwrap();
+    drop(d);
 
-    let (mut d, p) = spawn_daemon(root);
+    let (_d, p) = common::Daemon::start(root, &mut common::daemon_command(root));
     let mut c = Client::new(&p);
     let s = c.call(r#"{"op":"snapshot"}"#);
     let names: Vec<_> = s["workspaces"]
@@ -463,8 +439,6 @@ fn workspaces_and_chat_survive_a_restart() {
         (vec!["hello".to_owned()], vec!["reply:hello".to_owned()])
     );
     assert_eq!(create_ws(&mut c, json!({}))["workspace"]["id"], "w2");
-    d.kill().unwrap();
-    d.wait().unwrap();
 }
 
 #[test]
@@ -872,8 +846,9 @@ fn models_failure_is_an_error_and_not_cached() {
 
 #[test]
 fn dbotd_help_prints_usage_instead_of_starting() {
+    let root = tempfile::tempdir().unwrap();
     let run = |arg: &str| {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_dbotd"))
+        let mut c = common::daemon_command(root.path())
             .arg(arg)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -883,6 +858,7 @@ fn dbotd_help_prints_usage_instead_of_starting() {
         while c.try_wait().unwrap().is_none() {
             if Instant::now() > deadline {
                 c.kill().unwrap();
+                c.wait().unwrap();
                 panic!("dbotd {arg} kept running");
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -891,6 +867,7 @@ fn dbotd_help_prints_usage_instead_of_starting() {
     };
     let o = run("--help");
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("usage: dbotd"));
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("--fake"));
     let o = run("--bogus");
     assert_eq!(o.status.code(), Some(2));
 }

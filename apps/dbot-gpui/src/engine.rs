@@ -273,11 +273,10 @@ pub fn chat(socket: &Path, workspace: WsId, text: &str, files: &[&Path]) -> Resu
 pub fn subscribe(
     paths: Paths,
     runtime: crate::runtime::Runtime,
-    fake: bool,
 ) -> async_channel::Receiver<Result<Frame, String>> {
     let (frames, recv) = async_channel::bounded(32);
     std::thread::spawn(move || {
-        if let Err(err) = stream(&paths.socket, &frames, runtime, fake) {
+        if let Err(err) = stream(&paths.socket, &frames, runtime) {
             let _ = frames.send_blocking(Err(err.to_string()));
         }
     });
@@ -288,7 +287,6 @@ fn stream(
     socket: &Path,
     frames: &async_channel::Sender<Result<Frame, String>>,
     runtime: crate::runtime::Runtime,
-    fake: bool,
 ) -> io::Result<()> {
     let parent = socket.parent().ok_or(io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(parent)?;
@@ -340,7 +338,7 @@ fn stream(
                     ) =>
             {
                 try_start = false;
-                if let Err(error) = runtime.ensure(socket, fake)
+                if let Err(error) = runtime.ensure(socket)
                     && frames.send_blocking(Err(error)).is_err()
                 {
                     return Ok(());

@@ -8,40 +8,11 @@ use std::sync::{Arc, Mutex};
 pub struct Runtime(Arc<Mutex<Option<Child>>>);
 
 impl Runtime {
-    pub fn fake_setting(path: &Path) -> bool {
-        std::fs::read(path).is_ok_and(|bytes| bytes == b"1\n")
-    }
-
-    pub fn set_fake(&self, setting: &Path, socket: &Path, fake: bool) -> Result<(), String> {
-        let mut child = self.lock()?;
-        Self::reap(&mut child)?;
-        if child.is_none() && UnixStream::connect(socket).is_ok() {
-            return Err("systemd 또는 외부 터미널의 엔진은 앱에서 바꿀 수 없어요.".into());
-        }
-        let parent = setting.parent().ok_or("설정 경로가 올바르지 않습니다")?;
-        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-        std::fs::write(setting, if fake { b"1\n" } else { b"0\n" })
-            .map_err(|err| err.to_string())?;
-        if let Some(old) = child.as_mut() {
-            // SIGTERM lets dbotd stop workers and unlink its own socket.
-            let result = Command::new("kill")
-                .args(["-TERM", &old.id().to_string()])
-                .status()
-                .map_err(|err| err.to_string())?;
-            if !result.success() {
-                return Err("앱 엔진을 중지할 수 없습니다".into());
-            }
-            old.wait().map_err(|err| err.to_string())?;
-        }
-        *child = Some(spawn(fake).map_err(|err| err.to_string())?);
-        Ok(())
-    }
-
-    pub fn ensure(&self, socket: &Path, fake: bool) -> Result<(), String> {
+    pub fn ensure(&self, socket: &Path) -> Result<(), String> {
         let mut child = self.lock()?;
         Self::reap(&mut child)?;
         if child.is_none() && UnixStream::connect(socket).is_err() {
-            *child = Some(spawn(fake).map_err(|err| err.to_string())?);
+            *child = Some(spawn().map_err(|err| err.to_string())?);
         }
         Ok(())
     }
@@ -72,13 +43,10 @@ pub fn dbot_command() -> io::Result<Command> {
     Ok(Command::new(dbot))
 }
 
-fn spawn(fake: bool) -> io::Result<Child> {
-    let mut cmd = dbot_command()?;
-    cmd.arg("daemon");
-    if fake {
-        cmd.arg("--fake");
-    }
-    cmd.stdin(Stdio::null())
+fn spawn() -> io::Result<Child> {
+    dbot_command()?
+        .arg("daemon")
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)

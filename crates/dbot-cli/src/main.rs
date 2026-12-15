@@ -30,8 +30,7 @@ struct Cli {
 enum Cmd {
     /// Run the engine in the foreground.
     Daemon {
-        /// Use the scripted fake worker instead of real agents.
-        #[arg(long)]
+        #[arg(long, hide = true)]
         fake: bool,
     },
     /// Run a single task and collect its result.
@@ -200,13 +199,10 @@ fn main() -> ExitCode {
             };
         }
         Cmd::Daemon { fake } => {
-            let mut cfg = match dbotd::config::load(&paths.config) {
+            let cfg = match dbotd::config::load(&paths.config, fake) {
                 Ok(c) => c,
                 Err(e) => return fail(e),
             };
-            if fake {
-                cfg.use_fake();
-            }
             return match dbotd::actor::run_blocking(cfg, paths) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => fail(e),
@@ -443,7 +439,7 @@ fn connect(paths: &Paths) -> Result<UnixStream, String> {
         return Ok(s);
     }
     // A broken config would only show up in the daemon log.
-    dbotd::config::load(&paths.config)?;
+    dbotd::config::load(&paths.config, false)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&paths.state).map_err(|e| e.to_string())?;
     let log = paths.state.join("dbotd.log");

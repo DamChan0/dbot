@@ -40,10 +40,9 @@ Options:
 ```text
 Run the engine in the foreground
 
-Usage: dbot daemon [OPTIONS]
+Usage: dbot daemon
 
 Options:
-      --fake  Use the scripted fake worker instead of real agents
   -h, --help  Print help
 ```
 

@@ -20,18 +20,6 @@ pub struct OrcaBackend {
     exit_dir: PathBuf,
 }
 
-/// True when the Orca runtime answers (`orca-ide status` exits 0 even when it is down).
-pub fn running() -> bool {
-    std::process::Command::new(ORCA)
-        .args(["status", "--json"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-        .and_then(|v| v.pointer("/result/runtime/reachable")?.as_bool())
-        .unwrap_or(false)
-}
-
 fn quote(s: &str, out: &mut String) {
     out.push('\'');
     out.push_str(&s.replace('\'', r"'\''"));

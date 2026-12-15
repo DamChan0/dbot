@@ -297,7 +297,7 @@ impl Actor {
         models_tx: mpsc::Sender<Result<Vec<models::Model>, String>>,
     ) -> io::Result<Self> {
         let policy = cfg.policy();
-        let mut backend = Backend::detect(&cfg, &paths);
+        let mut backend = Backend::new(&cfg, &paths);
         let mut missions = Vec::new();
         let mut next_session = 0;
         for (id, events) in Store::replay(&paths)? {

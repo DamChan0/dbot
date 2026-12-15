@@ -1,8 +1,7 @@
-//! `dbotd [--fake]`: the engine daemon in the foreground (same as `dbot daemon`).
+//! Standalone entry point for the foreground engine.
 
-const USAGE: &str = "usage: dbotd [--fake]\n\
-Runs the Dbot engine in the foreground (same as `dbot daemon`).\n\
-  --fake   scripted fake workers and lead instead of real agents\n";
+const USAGE: &str = "usage: dbotd\n\
+Runs the Dbot engine in the foreground (same as `dbot daemon`).\n";
 
 fn main() {
     let mut fake = false;
@@ -20,16 +19,13 @@ fn main() {
         }
     }
     let paths = dbotd::paths::Paths::from_env();
-    let mut cfg = match dbotd::config::load(&paths.config) {
+    let cfg = match dbotd::config::load(&paths.config, fake) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("dbotd: {e}");
             std::process::exit(1);
         }
     };
-    if fake {
-        cfg.use_fake();
-    }
     if let Err(e) = dbotd::actor::run_blocking(cfg, paths) {
         eprintln!("dbotd: {e}");
         std::process::exit(1);

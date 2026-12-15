@@ -122,19 +122,11 @@ pub enum Backend {
 }
 
 impl Backend {
-    /// `auto`: herdr-core if its server answers, else Orca if its runtime is reachable
-    /// (either way the user sees the sessions), else PTY.
-    pub fn detect(cfg: &Config, paths: &Paths) -> Self {
-        let choice = match cfg.backend {
-            BackendChoice::Auto if herdr::running() => BackendChoice::Herdr,
-            BackendChoice::Auto if orca::running() => BackendChoice::Orca,
-            BackendChoice::Auto => BackendChoice::Pty,
-            c => c,
-        };
-        match choice {
+    pub fn new(cfg: &Config, paths: &Paths) -> Self {
+        match cfg.backend {
             BackendChoice::Herdr => Backend::Herdr(HerdrBackend::new(herdr::HC.into())),
             BackendChoice::Orca => Backend::Orca(OrcaBackend::new(paths.state.join("sessions"))),
-            _ => Backend::Pty(PtyBackend::new(cfg.ring_bytes)),
+            BackendChoice::Pty => Backend::Pty(PtyBackend::new(cfg.ring_bytes)),
         }
     }
 

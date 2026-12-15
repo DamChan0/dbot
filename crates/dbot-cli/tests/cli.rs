@@ -22,7 +22,13 @@ fn dbot(root: &Path) -> Command {
         .env("XDG_STATE_HOME", root.join("state"))
         .env("XDG_RUNTIME_DIR", root.join("run"))
         .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_CONFIG_HOME", root.join("config"));
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env_remove("DBOT_FAKE")
+        .env_remove("DBOT_FAKE_LEAD");
+    // A test run inside a Dbot worker must not inherit that worker's identity.
+    for (key, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("DBOT_")) {
+        c.env_remove(key);
+    }
     c
 }
 
@@ -35,7 +41,7 @@ fn status_json_lists_created_mission() {
     // A worker that never reports keeps the mission in Plan (the prompt arg lands in $0).
     fs::write(
         root.join("config/dbot/config.toml"),
-        "backend = \"pty\"\nimpl_agent = \"idle\"\nreview_agent = \"idle\"\n\
+        "impl_agent = \"idle\"\nreview_agent = \"idle\"\n\
          [agents.idle]\ncmd = [\"sh\", \"-c\", \"sleep 30\"]\n",
     )
     .unwrap();
@@ -62,6 +68,7 @@ fn status_json_lists_created_mission() {
     let out = dbot(root).args(["status", "--json"]).output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["backend"], "pty");
     assert_eq!(v["missions"][0]["title"], "add a.txt");
     assert_eq!(v["missions"][0]["phase"], "plan");
 
@@ -76,6 +83,55 @@ fn status_json_lists_created_mission() {
     let out = dbot(root).args(["approve", "0"]).output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not waiting"));
+}
+
+#[test]
+fn fake_is_refused_outside_developer_test_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("config/dbot")).unwrap();
+    fs::create_dir_all(root.join("run")).unwrap();
+
+    let help = daemon_exit(dbot(root).args(["daemon", "--help"]));
+    assert!(help.status.success(), "{help:?}");
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("--fake"));
+    let out = run(root, &["x", "--agent", "fake"]).output().unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid value 'fake'"));
+
+    for config in [
+        "impl_agent = \"fake\"",
+        "review_agent = \"fake\"",
+        "[agents.fake]\ncmd = [\"false\"]",
+    ] {
+        fs::write(root.join("config/dbot/config.toml"), config).unwrap();
+        let out = daemon_exit(dbot(root).arg("daemon"));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(
+            err.contains("agent \"fake\" is only available in developer test mode"),
+            "{err}"
+        );
+        assert!(!root.join("run/dbot.sock").exists());
+    }
+}
+
+fn daemon_exit(cmd: &mut Command) -> std::process::Output {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("daemon did not exit");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
 }
 
 #[test]
@@ -98,7 +154,7 @@ fn broken_config_is_reported() {
         "{err}"
     );
     assert!(!root.join("run/dbot.sock").exists());
-    let out = dbot(root).arg("daemon").output().unwrap();
+    let out = daemon_exit(dbot(root).arg("daemon"));
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("line 2"));
 }
@@ -109,18 +165,25 @@ fn ok(c: &mut Command) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// `dbot daemon --fake`: ws create, chat (the fake lead starts a mission), approve, done.
+/// `DBOT_FAKE_LEAD=1`: ws create, chat (the fake lead starts a mission), approve, done.
 #[test]
 fn chat_with_the_fake_lead_runs_a_mission_to_done() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::create_dir_all(root.join("run")).unwrap();
+    fs::create_dir_all(root.join("config/dbot")).unwrap();
+    fs::write(
+        root.join("config/dbot/config.toml"),
+        "impl_agent = \"fake\"\nreview_agent = \"fake\"\n",
+    )
+    .unwrap();
     let work = root.join("x");
     fs::create_dir(&work).unwrap();
     let _d = Daemon(
         dbot(root)
+            .env("DBOT_FAKE_LEAD", "1")
             .env("DBOT_FAKE_DELAY", "0")
-            .args(["daemon", "--fake"])
+            .arg("daemon")
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),

@@ -18,5 +18,7 @@ command = "dbot.watch.status"
 description = "dbot board"
 ```
 
-In the board: `j`/`k` select, `a` approve, `r` retry, `c` cancel, `t` tail, `Enter` attaches to the
-worker's herdr-core terminal (`hc attach dbot-t<task>`, `ctrl+\` comes back), `q` closes.
+In the board: `j`/`k` select, `a` approve, `r` retry, `c` cancel, `t` show recent output,
+and `q` close. For a PTY task (the default), `Enter` shows recent output. With the
+Herdr backend, `Enter` attaches to the worker's terminal (`ctrl+\` comes back).
+With the Orca backend, it opens the worker's tab.

@@ -22,7 +22,24 @@ fi
 root=$(mktemp -d)
 pids=() ids=()
 cleanup() {
-    for id in "${ids[@]}"; do dbot cancel "$id" >/dev/null 2>&1 || :; done
+    # Cleanup must not auto-start a replacement daemon if the tested one died.
+    if ((${#ids[@]})); then
+        python3 - "$XDG_RUNTIME_DIR/dbot.sock" "${ids[@]}" <<'PY' || :
+import json
+import socket
+import sys
+
+for mission in sys.argv[2:]:
+    try:
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(5)
+            conn.connect(sys.argv[1])
+            conn.sendall((json.dumps({"op": "cancel", "mission": int(mission)}) + "\n").encode())
+            conn.recv(4096)
+    except OSError:
+        break
+PY
+    fi
     if ((${#pids[@]})); then kill "${pids[@]}" 2>/dev/null || :; wait || :; fi
     rm -rf -- "$root"
 }
@@ -172,7 +189,7 @@ export XDG_RUNTIME_DIR=$root/run XDG_STATE_HOME=$root/state XDG_CONFIG_HOME=$roo
 export XDG_CACHE_HOME=$root/cache DBOT_FAKE_DELAY=30
 mkdir -m700 -- "$XDG_RUNTIME_DIR"
 mkdir -p -- "$XDG_CONFIG_HOME/dbot"
-printf '%s\n' 'backend = "pty"' 'usage_cmd = ["printf", "[]"]' 'models_cmd = ["printf", "[]"]' > "$XDG_CONFIG_HOME/dbot/config.toml"
+printf '%s\n' 'usage_cmd = ["printf", "[]"]' 'models_cmd = ["printf", "[]"]' > "$XDG_CONFIG_HOME/dbot/config.toml"
 dbotd --fake > "$root/daemon.log" 2>&1 &
 daemon=$! pids+=("$!")
 for ((i=0; i<100; i++)); do

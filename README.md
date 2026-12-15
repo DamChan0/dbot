@@ -12,17 +12,15 @@ flowchart LR
   QA -->|Limit reached| Blocked
 ```
 
-Workers run in herdr-core terminals when its server is up, else in Orca terminal tabs when
-Orca is running (either way you watch them live), otherwise in PTYs owned by the daemon.
+Workers run in PTYs owned by Dbot by default. Set `backend = "herdr"` to host them in
+herdr-core, or `backend = "orca"` for Orca terminal tabs.
 Workers report only through `result.json` / `ask.json` in their task directory; the engine
 never parses their terminal output.
 
 ### herdr backend
 
-`backend = "auto"` tries herdr → Orca → PTY: herdr when `$HC_SOCKET` (or
-`$XDG_RUNTIME_DIR/herdr-core/default.sock`) exists and `hc ls` answers within 2 s (dbot
-never starts a herdr-core server itself; `backend = "herdr"` does via `hc`). Each worker
-is a terminal named `dbot-t<task id>` (the task's `id` in `dbot status --json`, which also
+With `backend = "herdr"`, Dbot connects via `hc`, which starts a herdr-core server if
+needed. Each worker is a terminal named `dbot-t<task id>` (the task's `id` in `dbot status --json`, which also
 shows it as `terminal`), started with `hc connect` → `terminal.run` so the worker env
 (`DBOT_*`, `PATH`) rides on top of the core's. Labels on every terminal:
 
@@ -123,9 +121,6 @@ preserve what you sent.
   Pasted images are staged under `$XDG_RUNTIME_DIR/dbot/paste/` (state dir fallback).
   Worker `result.json` can list attachments in `files` (absolute paths or relative to the
   task dir). The desktop result tab shows image thumbnails and file buttons.
-- Fake daemon: set `DBOT_FAKE_WAIT_INBOX=1` to make the fake planner wait for one inbox
-  message and copy its attachments to its working directory (requires `jq`).
-  `DBOT_FAKE_MODE=crash` exits without a result; `silent` prints nothing and never finishes.
 
 ## Liveness
 
@@ -145,7 +140,7 @@ All keys are optional in `$XDG_CONFIG_HOME/dbot/config.toml` (default `~/.config
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `backend` | `"auto"` | Try Herdr, then Orca, then PTY; set `"herdr"`, `"orca"` or `"pty"` explicitly. |
+| `backend` | `"pty"` | Dbot-owned PTYs. Opt in to `"herdr"` or `"orca"` explicitly; `"auto"` is no longer accepted. |
 | `max_workers` | `4` | Concurrent solo runs daemon-wide; slice limit per mission. |
 | `max_rounds` | `3` | QA rework rounds before blocking. |
 | `task_timeout_min` | `45` | Task timeout in minutes. |
@@ -163,7 +158,7 @@ All keys are optional in `$XDG_CONFIG_HOME/dbot/config.toml` (default `~/.config
 | `agents.<name>.cmd` | Built-ins below; empty for a new agent | Worker argv; Dbot appends an instruction to read the task prompt. |
 | `agents.<name>.oneshot_cmd` | Built-ins below; otherwise unset | Non-implementation roles use this argv if nonempty, otherwise use `cmd`. |
 
-Built-in worker commands: `omp --auto-approve`, `claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`, and `sh <checkout>/scripts/fake-worker.sh` (`fake`). Codex's `oneshot_cmd` is `codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check`; the others have no override.
+Built-in worker commands: `omp --auto-approve`, `claude --dangerously-skip-permissions`, and `codex --dangerously-bypass-approvals-and-sandbox`. Codex's `oneshot_cmd` is `codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check`; the others have no override.
 
 ## Troubleshooting
 
@@ -171,7 +166,7 @@ Built-in worker commands: `omp --auto-approve`, `claude --dangerously-skip-permi
 - **`omp` or `hc` not found in service PATH:** launch the installer from a shell that finds the command. It records the directories of `omp`, `claude`, `codex`, and `hc` in the service PATH.
 - **Socket missing:** check `systemctl --user status dbotd` and `journalctl --user -u dbotd`. Socket: `$XDG_RUNTIME_DIR/dbot.sock`, falling back to `$XDG_STATE_HOME/dbot/dbot.sock` (default `~/.local/state/dbot/dbot.sock`). GUI and daemon must use the same environment.
 - **429 / rate limit:** check `dbot usage`; in desktop session settings choose a model with headroom. The change applies to new worker sessions, not existing named workers.
-- **Herdr or Orca not running:** `backend = "auto"` falls back to PTY; use `backend = "pty"` to select it explicitly. For Orca, register the working folder in an Orca workspace.
+- **Explicit Herdr or Orca backend unavailable:** remove `backend` or set `backend = "pty"` to use Dbot's own engine. For Orca, register the working folder in an Orca workspace.
 
 ## Performance
 

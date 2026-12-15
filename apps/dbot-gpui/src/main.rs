@@ -42,7 +42,6 @@ struct Dbot {
     paths: Paths,
     runtime: runtime::Runtime,
     backend: Option<BackendKind>,
-    fake: bool,
     engine_panel: bool,
     skill: skill::Panel,
     form: Option<session::Form>,
@@ -79,8 +78,7 @@ impl Dbot {
         let paths = Paths::from_env();
         let socket = paths.socket.clone();
         let runtime = runtime::Runtime::default();
-        let fake = runtime::Runtime::fake_setting(&paths.config.with_file_name("gui-fake"));
-        let updates = engine::subscribe(paths.clone(), runtime.clone(), fake);
+        let updates = engine::subscribe(paths.clone(), runtime.clone());
         cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 if this.update(cx, |view, cx| view.update(update, cx)).is_err() {
@@ -180,7 +178,6 @@ impl Dbot {
             paths,
             runtime,
             backend: None,
-            fake,
             engine_panel: false,
             skill: skill::Panel::default(),
             form: None,

@@ -16,8 +16,7 @@ use crate::{call, fail, print_status, tail_lines};
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
 const NORMAL: &str = "\x1b[22m";
-const HELP: &str =
-    "q quit  j/k move  a approve  r retry  c cancel  t tail  enter attach (hc, ctrl+\\ back)";
+const HELP: &str = "q quit  j/k move  a approve  r retry  c cancel  t tail  enter open/tail";
 
 pub fn run(paths: &Paths, only: Option<u16>, interval: Duration) -> ExitCode {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -56,6 +55,7 @@ struct Target {
     task: Option<u64>,
     terminal: Option<String>,
     session: Option<u64>,
+    orca: bool,
 }
 
 struct Row {
@@ -178,6 +178,7 @@ impl Board<'_> {
 
     fn build(&mut self, v: &Value) {
         let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+        let backend = v["backend"].as_str();
         let missions = v["missions"].as_array().map_or(&[][..], Vec::as_slice);
         self.header = format!(
             "{BOLD}dbot watch{NORMAL}  backend {}  {} missions",
@@ -225,6 +226,7 @@ impl Board<'_> {
                     task: None,
                     terminal: None,
                     session: None,
+                    orca: false,
                 }),
             });
             if collapsed {
@@ -277,8 +279,9 @@ impl Board<'_> {
                         mission: id,
                         phase: phase.clone(),
                         task: t["id"].as_u64(),
-                        terminal,
+                        terminal: terminal.filter(|_| backend == Some("herdr")),
                         session,
+                        orca: backend == Some("orca") && t["backend"] == "orca",
                     }),
                 });
                 if !matches!(status.as_str(), "stalled" | "blocked" | "failed") {
@@ -426,24 +429,25 @@ impl Board<'_> {
                 };
             }
             Key::Char(b'c') => self.mode = Mode::Confirm(mission),
-            Key::Char(b't') => match task {
-                Some(id) => {
-                    let lines = self.tail(id);
-                    self.mode = Mode::Tail(format!("task {id} tail"), lines);
+            Key::Char(b't') | Key::Enter => {
+                if k == Key::Enter {
+                    if let Some(term) = terminal {
+                        return Some(Action::Attach(term));
+                    }
+                    if let Some(s) = session.filter(|_| t.orca) {
+                        self.msg = self.act(
+                            json!({"op": "open", "session": s}),
+                            format!("opened session {s}"),
+                        );
+                        return None;
+                    }
                 }
-                None => self.msg = need_task.into(),
-            },
-            Key::Enter => match (terminal, session) {
-                (Some(term), _) => return Some(Action::Attach(term)),
-                // Orca shows its tab; the PTY backend answers why it cannot.
-                (None, Some(s)) => {
-                    self.msg = self.act(
-                        json!({"op": "open", "session": s}),
-                        format!("opened session {s}"),
-                    );
+                if let Some(id) = task {
+                    self.mode = Mode::Tail(format!("task {id} tail"), self.tail(id));
+                } else {
+                    self.msg = need_task.into();
                 }
-                (None, None) => self.msg = "no terminal for this row".into(),
-            },
+            }
             _ => {}
         }
         None

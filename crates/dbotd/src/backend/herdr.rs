@@ -62,41 +62,6 @@ impl Term {
     }
 }
 
-/// True when a herdr-core server is up (its socket exists: `hc` would start one otherwise,
-/// e.g. under a test's scratch `XDG_RUNTIME_DIR`) and answers `hc ls` within 2 s.
-pub fn running() -> bool {
-    let sock = std::env::var_os("HC_SOCKET")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("XDG_RUNTIME_DIR")
-                .map(|d| PathBuf::from(d).join("herdr-core/default.sock"))
-        });
-    if !sock.is_some_and(|s| s.exists()) {
-        return false;
-    }
-    let Ok(mut child) = std::process::Command::new(HC)
-        .args(["ls", "--json"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(st)) => return st.success(),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return false;
-            }
-        }
-    }
-}
-
 /// Runs `cmd` with `input` on its stdin; its stdout on success, else hc's
 /// `/error/message` (or its output).
 async fn output(mut cmd: Command, input: &[u8]) -> io::Result<Vec<u8>> {
