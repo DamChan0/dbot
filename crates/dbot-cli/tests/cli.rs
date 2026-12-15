@@ -1,4 +1,6 @@
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -196,4 +198,237 @@ fn chat_with_the_fake_lead_runs_a_mission_to_done() {
     assert!(ok(dbot(root).args(["status"])).contains("(w0)"));
     assert!(ok(dbot(root).args(["ws", "rm", "w0"])).contains("untouched"));
     assert_eq!(ok(dbot(root).args(["ws", "list"])), "no workspaces");
+}
+
+fn fake_daemon(root: &Path) -> Daemon {
+    let config = root.join("config/dbot");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "backend = \"pty\"\nmax_workers = 3\n[routing]\nsimple = \"simple-model\"\n",
+    )
+    .unwrap();
+    let run = root.join("run");
+    fs::create_dir_all(&run).unwrap();
+    match fs::remove_file(run.join("dbot.sock")) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => panic!("{e}"),
+    }
+    let daemon = Daemon(
+        dbot(root)
+            .env("DBOT_FAKE_DELAY", "0")
+            .args(["daemon", "--fake"])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !run.join("dbot.sock").exists() {
+        assert!(Instant::now() < deadline, "daemon failed to start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    daemon
+}
+
+fn request(root: &Path, req: &str) -> BufReader<UnixStream> {
+    let mut socket = UnixStream::connect(root.join("run/dbot.sock")).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    writeln!(socket, "{req}").unwrap();
+    BufReader::new(socket)
+}
+
+fn record(socket: &mut BufReader<UnixStream>) -> Value {
+    let mut line = String::new();
+    assert_ne!(socket.read_line(&mut line).unwrap(), 0, "daemon closed");
+    serde_json::from_str(&line).unwrap()
+}
+
+fn run(root: &Path, args: &[&str]) -> Command {
+    let mut cmd = dbot(root);
+    cmd.current_dir(root).arg("run").args(args);
+    cmd
+}
+
+#[test]
+fn solo_exit_codes_retry_cancel_and_qa() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let _daemon = fake_daemon(root);
+    let failed = run(root, &["fake:fail-once", "--json"]).output().unwrap();
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    let result: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(result["status"], "failed");
+    ok(dbot(root).args(["retry", "0"]));
+    let done = ok(dbot(root).args(["wait", "0", "--json"]));
+    let done: Value = serde_json::from_str(&done).unwrap();
+    assert_eq!(done[0]["result"]["summary"], "retry worked");
+    let blocked = run(root, &["fake:blocked", "--json"]).output().unwrap();
+    assert_eq!(blocked.status.code(), Some(2), "{blocked:?}");
+    let after = run(root, &["must not start", "--after", "1", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(after.status.code(), Some(2), "{after:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&after.stdout).unwrap()["summary"],
+        "prerequisite run 1 did not succeed"
+    );
+    assert!(!root.join("hello.txt").exists());
+    let id = ok(&mut run(root, &["fake:ask", "--detach"]));
+    ok(dbot(root).args(["cancel", &id]));
+    let cancelled = dbot(root).args(["wait", &id, "--json"]).output().unwrap();
+    assert_eq!(cancelled.status.code(), Some(2));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cancelled.stdout).unwrap()[0]["cancelled"],
+        true
+    );
+    let with_qa = ok(&mut run(root, &["write it", "--qa", "--json"]));
+    let with_qa: Value = serde_json::from_str(&with_qa).unwrap();
+    assert_eq!(with_qa["summary"], "wrote hello.txt");
+    assert_eq!(with_qa["verification"], "verified");
+    assert_eq!(fs::read_to_string(root.join("hello.txt")).unwrap(), "hi\n");
+}
+
+#[test]
+fn solo_wait_wakes_and_named_worker_reuses_context_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let daemon = fake_daemon(root);
+    let first = ok(&mut run(
+        root,
+        &[
+            "fake:ask",
+            "--worker",
+            "dev",
+            "--difficulty",
+            "simple",
+            "--detach",
+        ],
+    ));
+    let second = ok(&mut run(
+        root,
+        &["fake:recall", "--worker", "dev", "--detach"],
+    ));
+    let after = ok(&mut run(
+        root,
+        &["write next", "--after", &first, "--detach"],
+    ));
+    let mut sub = request(root, r#"{"op":"subscribe"}"#);
+    let snapshot = record(&mut sub);
+    assert_eq!(snapshot["missions"][0]["kind"], "solo");
+    assert_eq!(snapshot["missions"][1]["tasks"][0]["status"], "queued");
+    assert_eq!(snapshot["missions"][2]["tasks"][0]["status"], "queued");
+    if snapshot["missions"][0]["tasks"][0]["ask"].is_null() {
+        loop {
+            let ev = record(&mut sub);
+            if ev["event"]["t"] == "AskRaised" && ev["event"]["task"] == 0 {
+                break;
+            }
+        }
+    }
+    let mut waiter = request(root, r#"{"op":"wait"}"#);
+    waiter
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(40)))
+        .unwrap();
+    assert_eq!(
+        waiter.read_line(&mut String::new()).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    waiter
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    ok(dbot(root).args(["answer", "0", "tabs"]));
+    let settled = record(&mut waiter);
+    assert_eq!(settled["runs"][0]["result"]["summary"], "tabs");
+    assert_eq!(settled["runs"][1]["id"].to_string(), second);
+    assert_eq!(settled["runs"][1]["result"]["summary"], "remembered tabs");
+    assert_eq!(settled["runs"][2]["id"].to_string(), after);
+    assert_eq!(settled["runs"][2]["result"]["summary"], "wrote hello.txt");
+    let list =
+        |root| serde_json::from_str::<Value>(&ok(dbot(root).args(["workers", "--json"]))).unwrap();
+    let workers = list(root);
+    let handle = workers[0]["session"].as_str().unwrap();
+    assert_eq!(workers[0]["model"], "simple-model");
+    assert_eq!(workers[0]["busy"], false);
+    drop(sub);
+    drop(waiter);
+    drop(daemon);
+    let _daemon = fake_daemon(root);
+    let third = ok(&mut run(
+        root,
+        &["fake:recall", "--worker", "dev", "--json"],
+    ));
+    assert_eq!(
+        serde_json::from_str::<Value>(&third).unwrap()["summary"],
+        "remembered tabs"
+    );
+    assert_eq!(list(root)[0]["session"], handle);
+    assert_eq!(ok(dbot(root).args(["wait", "--all", "--json"])), "[]");
+}
+
+#[test]
+fn solo_worktree_and_attachments_use_the_submitted_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let _daemon = fake_daemon(root);
+    ok(Command::new("git")
+        .current_dir(root)
+        .args(["init", "--quiet"]));
+    ok(Command::new("git").current_dir(root).args([
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "initial",
+    ]));
+    fs::write(root.join("spec.md"), "write a file").unwrap();
+    fs::write(root.join("notes.txt"), "hello").unwrap();
+    let id = ok(&mut run(
+        root,
+        &[
+            "@spec.md",
+            "--file",
+            "notes.txt",
+            "--worktree",
+            "new",
+            "--name",
+            "work",
+            "--worker",
+            "dev",
+            "--detach",
+        ],
+    ));
+    ok(dbot(root).args(["wait", &id]));
+    assert!(!root.join("hello.txt").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("data/dbot/worktrees/run-0-work/hello.txt")).unwrap(),
+        "hi\n"
+    );
+    let inbox = root.join("state/dbot/missions/0/inbox");
+    assert_eq!(
+        fs::read_to_string(inbox.join("0001-spec.md")).unwrap(),
+        "write a file"
+    );
+    assert_eq!(
+        fs::read_to_string(inbox.join("0001-notes.txt")).unwrap(),
+        "hello"
+    );
+    let recalled = ok(&mut run(
+        root,
+        &["fake:recall", "--worker", "dev", "--json"],
+    ));
+    assert_eq!(
+        serde_json::from_str::<Value>(&recalled).unwrap()["summary"],
+        "remembered hello.txt"
+    );
 }

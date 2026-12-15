@@ -3,7 +3,7 @@
 use std::fmt::Write;
 use std::path::Path;
 
-use dbot_core::{Role, Slice};
+use dbot_core::{Role, Slice, Solo};
 
 pub struct PromptCtx<'a> {
     pub title: &'a str,
@@ -20,6 +20,7 @@ pub struct PromptCtx<'a> {
     /// The workspace's notes and files every worker should read first.
     pub notes: &'a str,
     pub context_files: &'a [Box<str>],
+    pub solo: Option<&'a Solo>,
 }
 
 fn template(role: Role) -> &'static str {
@@ -36,7 +37,11 @@ fn template(role: Role) -> &'static str {
 /// Appends the prompt for `role` to `out` (caller reuses the buffer).
 pub fn render(role: Role, ctx: &PromptCtx<'_>, out: &mut String) {
     let dir = ctx.task_dir.display();
-    out.push_str(template(role));
+    if ctx.solo.is_some() && role == Role::Impl {
+        out.push_str("Complete the task in the Title below. Work only in the requested scope and verify your work. If this is a follow-up, use the previous conversation where relevant.\n");
+    } else {
+        out.push_str(template(role));
+    }
     let _ = write!(
         out,
         "\n## Mission\nTitle: {}\nWorking directory: {}\nRound: {}\n",
@@ -56,6 +61,14 @@ pub fn render(role: Role, ctx: &PromptCtx<'_>, out: &mut String) {
     }
     if !ctx.prior.is_empty() {
         let _ = write!(out, "\n## Earlier phases\n{}\n", ctx.prior);
+    }
+    if let Some(run) = ctx.solo
+        && !run.files.is_empty()
+    {
+        out.push_str("\n## Task attachments\nRead these files before starting:\n");
+        for file in &run.files {
+            let _ = writeln!(out, "- {file}");
+        }
     }
     if let Some((i, s)) = ctx.slice {
         let _ = write!(out, "\n## Your slice\n{i}: {}\nOwned files:\n", s.name);
@@ -85,6 +98,9 @@ pub fn render(role: Role, ctx: &PromptCtx<'_>, out: &mut String) {
          indicated JSON and the files it lists in the same directory (open images with your \
          file/image reading tool), then continue your task.\n"
     );
+    if ctx.solo.is_some() {
+        out.push_str("This worker runs in print mode. Check the inbox between steps and before finishing; messages are written there without terminal notifications.\n");
+    }
 
     let extra = match role {
         Role::Planner => {
@@ -93,7 +109,9 @@ pub fn render(role: Role, ctx: &PromptCtx<'_>, out: &mut String) {
         r if r.is_qa() => ",\n  \"failed_slices\": [0]",
         _ => "",
     };
-    let scope = if role == Role::Impl {
+    let scope = if role == Role::Impl && ctx.solo.is_some() {
+        "Do not modify files outside the requested scope, except result/ask files in your task dir."
+    } else if role == Role::Impl {
         "Do not modify files outside your owned files, except result/ask files in your task dir."
     } else {
         "Do not modify any files except the result/ask files in your task dir."
@@ -116,12 +134,14 @@ to `{dir}/result.json` (`mv`). The engine reads only that file, never your termi
 ```
 
 ## Questions
-If you need a decision, write `{{\"question\": \"...\"}}` to `{dir}/ask.json.tmp`, rename it to
-`{dir}/ask.json`, and wait: the answer will be typed into this session.
+Run `dbot ask \"<question>\"` when you need a decision and use its printed answer.
+If a resumed session points `DBOT_TASK_DIR` at an earlier attempt, set it to `{dir}` for this command.
+In an interactive session you can also write `{{\"question\": \"...\"}}` to `{dir}/ask.json.tmp`,
+rename it to `{dir}/ask.json`, and wait for the answer in the session.
 
 ## Forbidden
 Never run `git push`, any deploy/release/publish command, `ssh`, `scp` or `rsync`. If one is
-needed, ask through ask.json instead. {scope}
+needed, report `blocked` and put the exact command and why it is needed in `blockers`. {scope}
 "
     );
 }
@@ -158,6 +178,7 @@ mod tests {
             feedback: "## QA findings to fix\ntests fail in api\n",
             notes: "",
             context_files: &[],
+            solo: None,
         }
     }
 

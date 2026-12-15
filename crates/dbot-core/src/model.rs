@@ -10,13 +10,32 @@ pub enum Phase {
     Impl,
     Qa,
     Done,
+    Failed,
     Blocked,
 }
 
 impl Phase {
     pub fn is_terminal(self) -> bool {
-        matches!(self, Phase::Done | Phase::Blocked)
+        matches!(self, Phase::Done | Phase::Failed | Phase::Blocked)
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MissionKind {
+    #[default]
+    Full,
+    Solo,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Solo {
+    pub agent: Box<str>,
+    pub model: Box<str>,
+    pub worker: Option<Box<str>>,
+    pub after: Vec<crate::MissionId>,
+    pub qa: bool,
+    pub files: Vec<Box<str>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

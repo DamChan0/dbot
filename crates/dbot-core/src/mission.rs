@@ -6,8 +6,8 @@ use smallvec::SmallVec;
 
 use crate::sched::{normalize_slices, ready};
 use crate::{
-    BackendKind, Event, MissionId, Phase, ResultStatus, Role, SessionId, Slice, TaskId, TaskStatus,
-    WorkerResult, WsId,
+    BackendKind, Event, MissionId, MissionKind, Phase, ResultStatus, Role, SessionId, Slice, Solo,
+    TaskId, TaskStatus, WorkerResult, WsId,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +67,9 @@ pub struct Mission {
     pub title: Box<str>,
     pub cwd: Box<str>,
     pub workspace: Option<WsId>,
+    pub kind: MissionKind,
+    #[serde(skip)]
+    pub solo: Option<Box<Solo>>,
     pub phase: Phase,
     pub round: u8,
     pub cancelled: bool,
@@ -103,6 +106,8 @@ impl Mission {
             title: Box::default(),
             cwd: Box::default(),
             workspace: None,
+            kind: MissionKind::Full,
+            solo: None,
             phase: Phase::Plan,
             round: 0,
             cancelled: false,
@@ -133,8 +138,13 @@ impl Mission {
         match input {
             Input::Start => {
                 if self.tasks.is_empty() && !self.cancelled {
-                    self.enter(Phase::Plan, 0, out);
-                    self.queue(Role::Planner, None, None, out);
+                    if self.kind == MissionKind::Solo {
+                        self.enter(Phase::Impl, 0, out);
+                        self.queue(Role::Impl, None, None, out);
+                    } else {
+                        self.enter(Phase::Plan, 0, out);
+                        self.queue(Role::Planner, None, None, out);
+                    }
                 }
             }
             Input::Approve => {
@@ -175,7 +185,7 @@ impl Mission {
         if t.round != self.round || self.newer_attempt(t) {
             return Err("a newer attempt of this task exists");
         }
-        if self.phase != Phase::Blocked && self.phase != t.role.phase() {
+        if !matches!(self.phase, Phase::Blocked | Phase::Failed) && self.phase != t.role.phase() {
             return Err("the mission has moved past this task's phase");
         }
         Ok(())
@@ -195,7 +205,7 @@ impl Mission {
         }
         let phase = self.tasks[task.index()].role.phase();
         let r = self.round;
-        let blocked = self.phase == Phase::Blocked;
+        let blocked = matches!(self.phase, Phase::Blocked | Phase::Failed);
         let again: SmallVec<[(TaskId, Role, Option<u16>); 4]> = self
             .tasks
             .iter()
@@ -215,7 +225,7 @@ impl Mission {
         if blocked {
             self.enter(phase, r, out);
         }
-        if phase == Phase::Impl {
+        if phase == Phase::Impl && self.kind == MissionKind::Full {
             self.schedule_impl(out);
         } else {
             for (_, role, slice) in again {
@@ -236,6 +246,23 @@ impl Mission {
             return;
         }
         let r = self.round;
+        if self.kind == MissionKind::Solo {
+            let phase = match status {
+                ResultStatus::Blocked => Phase::Blocked,
+                ResultStatus::Failed => Phase::Failed,
+                ResultStatus::Done
+                    if role == Role::Impl && self.solo.as_ref().is_some_and(|s| s.qa) =>
+                {
+                    Phase::Qa
+                }
+                ResultStatus::Done => Phase::Done,
+            };
+            self.enter(phase, r, out);
+            if phase == Phase::Qa {
+                self.queue(Role::QaVerify, None, None, out);
+            }
+            return;
+        }
         if status == ResultStatus::Blocked || (status == ResultStatus::Failed && !role.is_qa()) {
             self.enter(Phase::Blocked, r, out);
             return;
@@ -355,11 +382,15 @@ impl Mission {
                 title,
                 cwd,
                 workspace,
+                kind,
+                solo,
                 ..
             } => {
                 self.title = title.clone();
                 self.cwd = cwd.clone();
                 self.workspace = *workspace;
+                self.kind = *kind;
+                self.solo = solo.clone();
             }
             Event::PhaseEntered { phase, round, .. } => {
                 self.phase = *phase;
@@ -526,10 +557,12 @@ impl Mission {
         }
     }
 
-    /// After replay: tasks that were queued/running when the engine died are stalled.
+    /// Running tasks become stalled; solo tasks still in the queue can start after recovery.
     pub fn finish_replay(&mut self) {
         for t in &mut self.tasks {
-            if matches!(t.status, TaskStatus::Queued | TaskStatus::Running) {
+            if t.status == TaskStatus::Running
+                || (t.status == TaskStatus::Queued && self.kind == MissionKind::Full)
+            {
                 t.status = TaskStatus::Stalled;
             }
         }

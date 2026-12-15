@@ -8,7 +8,28 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::config::Difficulty;
 use crate::workspace::{Effort, LeadAgent};
+
+#[derive(Debug, Deserialize)]
+pub struct RunRequest {
+    pub title: Box<str>,
+    pub cwd: Option<Box<str>>,
+    pub workspace: Option<WsId>,
+    pub agent: Option<LeadAgent>,
+    pub model: Option<Box<str>>,
+    pub difficulty: Option<Difficulty>,
+    pub worker: Option<Box<str>>,
+    #[serde(default)]
+    pub worktree: bool,
+    pub name: Option<Box<str>>,
+    #[serde(default)]
+    pub after: Vec<MissionId>,
+    #[serde(default)]
+    pub qa: bool,
+    #[serde(default)]
+    pub files: Vec<Box<str>>,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
@@ -24,6 +45,13 @@ pub enum Req {
         /// The workspace this mission belongs to (`w0`).
         workspace: Option<WsId>,
     },
+    Run(RunRequest),
+    Wait {
+        /// Empty selects all unsettled solo runs.
+        #[serde(default)]
+        ids: Vec<MissionId>,
+    },
+    Workers,
     #[serde(rename = "ws_create")]
     WsCreate {
         name: Box<str>,

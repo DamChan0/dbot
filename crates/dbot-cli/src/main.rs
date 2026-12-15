@@ -1,5 +1,7 @@
 //! `dbot`: thin synchronous client for dbotd (plus `dbot daemon` to run it).
 
+mod solo;
+
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -15,7 +17,7 @@ use serde_json::{Value, json};
 #[derive(Parser)]
 #[command(
     name = "dbot",
-    about = "Run coding missions with a team of agent workers"
+    about = "Delegate coding tasks and multi-phase missions"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -30,6 +32,25 @@ enum Cmd {
         #[arg(long)]
         fake: bool,
     },
+    /// Run a single task and collect its result.
+    Run(solo::Run),
+    /// Wait for solo runs to settle without polling.
+    Wait {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        ids: Vec<u16>,
+        /// Wait for every currently unsettled solo run.
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List persistent named workers.
+    Workers {
+        #[arg(long)]
+        json: bool,
+    },
+    /// From within a worker, ask a question and wait for the answer.
+    Ask { question: String },
     /// Manage missions.
     Mission {
         #[command(subcommand)]
@@ -50,7 +71,7 @@ enum Cmd {
     },
     /// Run a failed, blocked or stuck task again (a blocked mission resumes).
     Retry { task: u32 },
-    /// Answer a worker's question (types it into its session).
+    /// Answer a worker's question.
     Answer {
         task: u32,
         text: String,
@@ -143,6 +164,18 @@ enum WsCmd {
 fn main() -> ExitCode {
     let paths = Paths::from_env();
     let req = match Cli::parse().cmd {
+        Cmd::Run(run) => return run.execute(&paths),
+        Cmd::Wait { ids, json, .. } => return solo::wait(&paths, &ids, json, false),
+        Cmd::Workers { json } => return solo::workers(&paths, json),
+        Cmd::Ask { question } => {
+            return match solo::ask(&question) {
+                Ok(answer) => {
+                    println!("{answer}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            };
+        }
         Cmd::Daemon { fake } => {
             let mut cfg = match dbotd::config::load(&paths.config) {
                 Ok(c) => c,

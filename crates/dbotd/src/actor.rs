@@ -1,5 +1,7 @@
 //! The one actor that owns all mission state. Backends, the file watcher and IPC
 //! connections reach it only through channels (current_thread runtime, no shared locks).
+#[path = "solo_actor.rs"]
+mod solo_actor;
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -13,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use dbot_core::mission::{Effect, Input, Mission, Policy, TaskInfo};
 use dbot_core::{
-    BackendKind, Event, MissionId, Phase, ResultStatus, Role, SessionId, Slice, TaskId, TaskStatus,
-    WorkerResult, WsId,
+    BackendKind, Event, MissionId, MissionKind, Phase, ResultStatus, Role, SessionId, Slice,
+    TaskId, TaskStatus, WorkerResult, WsId,
 };
 use serde::{Serialize, Serializer};
 use serde_json::json;
@@ -32,6 +34,7 @@ use crate::lead::{self, Done, Outcome};
 use crate::models;
 use crate::paths::Paths;
 use crate::prompt::{self, PromptCtx};
+use crate::solo;
 use crate::store::Store;
 use crate::usage;
 use crate::watch::{self, WatchMsg};
@@ -211,6 +214,7 @@ struct Actor {
     /// Started tasks still waiting for a result, for the timeout check.
     running: Vec<(TaskId, Instant)>,
     subs: Vec<mpsc::Sender<Rc<str>>>,
+    run_waiters: Vec<solo_actor::Waiter>,
     /// Last activity broadcast per `SessionId`.
     activity: Vec<Option<Instant>>,
     inputs: VecDeque<(MissionId, Input)>,
@@ -292,6 +296,7 @@ impl Actor {
             next_session,
             running: Vec::new(),
             subs: Vec::new(),
+            run_waiters: Vec::new(),
             activity: Vec::new(),
             inputs: VecDeque::new(),
             effects: Vec::new(),
@@ -333,8 +338,13 @@ impl Actor {
 
     /// Results written while the engine was down are still picked up.
     async fn recover(&mut self) {
+        let mut interrupted = Vec::new();
         for m in self.missions.iter().filter(|m| !m.phase.is_terminal()) {
             for t in m.tasks.iter().filter(|t| t.status == TaskStatus::Stalled) {
+                if m.kind == MissionKind::Solo {
+                    interrupted.push((t.id, t.session));
+                    continue;
+                }
                 let Ok(bytes) = fs::read(self.paths.task_dir(m.id, t.id).join("result.json"))
                 else {
                     continue;
@@ -343,6 +353,22 @@ impl Actor {
                     .unwrap_or_else(|e| WorkerResult::failed(format!("bad result: {e}")));
                 self.inputs.push_back((m.id, Input::TaskFinished(t.id, r)));
             }
+        }
+        for (task, session) in interrupted {
+            let dir = self.paths.task_dir(task.mission(), task);
+            let result = if dir.join("turn.done").is_file() {
+                self.worker_turn_result(task)
+            } else {
+                if let Some(s) = session
+                    && self.backend.kind() != BackendKind::Pty
+                    && let Err(e) = self.backend.stop(s).await
+                {
+                    self.warn(format!("stopping interrupted session {s}: {e}"));
+                }
+                solo::blocked("daemon restarted before the worker finished; retry the task")
+            };
+            self.inputs
+                .push_back((task.mission(), Input::TaskFinished(task, result)));
         }
         self.pump().await;
     }
@@ -400,7 +426,13 @@ impl Actor {
     }
 
     async fn pump(&mut self) {
-        while let Some((m, input)) = self.inputs.pop_front() {
+        loop {
+            let Some((m, input)) = self.inputs.pop_front() else {
+                if self.start_next_solo().await {
+                    continue;
+                }
+                break;
+            };
             let Some(i) = self.idx(m) else { continue };
             let mut out = std::mem::take(&mut self.effects);
             self.missions[i].apply(input, &mut out);
@@ -423,7 +455,7 @@ impl Actor {
                             }
                             Event::Cancelled { .. }
                             | Event::PhaseEntered {
-                                phase: Phase::Done | Phase::Blocked,
+                                phase: Phase::Done | Phase::Failed | Phase::Blocked,
                                 ..
                             } => ended = true,
                             _ => {}
@@ -435,7 +467,11 @@ impl Actor {
                         role,
                         slice,
                         resume,
-                    } => self.spawn_task(task, role, slice, resume).await,
+                    } => {
+                        if self.missions[i].kind == MissionKind::Full {
+                            self.spawn_task(task, role, slice, resume).await;
+                        }
+                    }
                     Effect::NeedApproval => {
                         eprintln!("dbotd: mission {m}: plan ready, run `dbot approve {m}`")
                     }
@@ -452,6 +488,9 @@ impl Actor {
             }
             if ended {
                 self.reap(m).await;
+                if self.missions[i].kind == MissionKind::Solo {
+                    self.settle_run_waiters(m);
+                }
             }
         }
     }
@@ -534,6 +573,7 @@ impl Actor {
                 feedback: &feedback,
                 notes,
                 context_files,
+                solo: mission.solo.as_deref(),
             },
             &mut text,
         );
@@ -553,7 +593,8 @@ impl Actor {
             let msg = format!("working directory {} is not a directory", cwd.display());
             return fail(self, msg);
         }
-        let agent = self.cfg.agent_for(role);
+        let run = mission.solo.as_deref();
+        let agent = run.map_or_else(|| self.cfg.agent_for(role), |run| &*run.agent);
         let Some(cmd) = self.cfg.agent_cmd(agent, role) else {
             let msg = format!("unknown agent {agent:?} (see [agents] in config)");
             return fail(self, msg);
@@ -576,7 +617,7 @@ impl Actor {
             None => {
                 let s = SessionId(self.next_session);
                 self.next_session += 1;
-                let env = [
+                let mut env = vec![
                     ("DBOT_MISSION", m.0.to_string()),
                     ("DBOT_TASK", task.0.to_string()),
                     ("DBOT_ROLE", role.as_str().to_string()),
@@ -587,27 +628,48 @@ impl Actor {
                     ),
                     ("DBOT_TASK_DIR", dir.display().to_string()),
                 ];
+                if let Some(p) = &self.lead_path {
+                    env.push(("PATH", p.to_string_lossy().into_owned()));
+                }
+                if let Some(w) = mission.workspace {
+                    env.push(("DBOT_WORKSPACE", w.to_string()));
+                }
                 let mut title = format!("dbot m{m} {}", role.as_str());
                 if let Some(sl) = slice {
                     let _ = write!(title, " #{sl}");
                 }
                 // The prompt stays in its file: argv is visible in `ps` and size-limited.
                 let instruction = format!("Read {} and follow it exactly.", prompt_file.display());
-                let extra = self.missions[i]
-                    .workspace
-                    .and_then(|w| self.ws_idx(w).ok())
-                    .map(|k| lead::worker_args(cmd, &self.workspaces[k].cfg))
-                    .unwrap_or_default();
                 let with_extra: Vec<Box<str>>;
-                let cmd = if extra.is_empty() {
-                    cmd
+                let cmd = if let Some(run) = run {
+                    let worker = (role == Role::Impl)
+                        .then_some(run.worker.as_deref())
+                        .flatten()
+                        .map(|name| solo::worker_dir(&self.paths.state, name));
+                    match solo::command(&self.cfg, run, &dir, worker.as_deref()) {
+                        Ok((argv, extra_env)) => {
+                            env.extend(extra_env);
+                            with_extra = argv;
+                            &with_extra
+                        }
+                        Err(e) => return fail(self, e),
+                    }
                 } else {
-                    with_extra = cmd
-                        .iter()
-                        .cloned()
-                        .chain(extra.into_iter().map(Into::into))
-                        .collect();
-                    &with_extra
+                    let extra = mission
+                        .workspace
+                        .and_then(|w| self.ws_idx(w).ok())
+                        .map(|k| lead::worker_args(cmd, &self.workspaces[k].cfg))
+                        .unwrap_or_default();
+                    if extra.is_empty() {
+                        cmd
+                    } else {
+                        with_extra = cmd
+                            .iter()
+                            .cloned()
+                            .chain(extra.into_iter().map(Into::into))
+                            .collect();
+                        &with_extra
+                    }
                 };
                 let spec = SpawnSpec {
                     cmd,
@@ -648,10 +710,27 @@ impl Actor {
 
     async fn watch(&mut self, w: WatchMsg) {
         match w {
-            WatchMsg::Result(m, t, r) => self.finished(m, t, r).await,
-            WatchMsg::BadResult(m, t, e) => self.bad_result(m, t, e).await,
+            WatchMsg::Result(m, t, r) => {
+                if self.mission(m).is_ok_and(|m| m.kind == MissionKind::Full) {
+                    self.finished(m, t, r).await;
+                }
+            }
+            WatchMsg::BadResult(m, t, e) => {
+                if self.mission(m).is_ok_and(|m| m.kind == MissionKind::Full) {
+                    self.bad_result(m, t, e).await;
+                }
+            }
+            WatchMsg::Turn(m, t) => {
+                if self.mission(m).is_ok_and(|m| {
+                    m.kind == MissionKind::Solo
+                        && m.task(t).is_some_and(|t| !t.status.is_finished())
+                }) {
+                    let r = self.worker_turn_result(t);
+                    self.finished(m, t, r).await;
+                }
+            }
             WatchMsg::Ask(m, t, question) => {
-                if self.mission(m).is_ok_and(|x| x.task(t).is_some()) {
+                if self.task(t).is_ok_and(|t| !t.status.is_finished()) {
                     eprintln!("dbotd: task {t} asks: {question}  (dbot answer {t} \"...\")");
                     self.emit(m, Event::AskRaised { task: t, question });
                 }
@@ -709,6 +788,15 @@ impl Actor {
                 let m = t.mission();
                 let open = self.task(t).is_ok_and(|t| !t.status.is_finished());
                 let dir = self.paths.task_dir(m, t);
+                if open && self.mission(m).is_ok_and(|m| m.kind == MissionKind::Solo) {
+                    let r = if dir.join("turn.done").is_file() {
+                        self.worker_turn_result(t)
+                    } else {
+                        solo::blocked(format!("worker {how} before completing the turn"))
+                    };
+                    self.finished(m, t, r).await;
+                    return;
+                }
                 // A worker that renamed result.json before exiting is handled by the watcher.
                 if open && !dir.join("result.json").exists() {
                     let mut msg = format!("worker {how} without writing result.json");
@@ -769,6 +857,9 @@ impl Actor {
         if let Req::Models { refresh } = req {
             return self.models(refresh, reply);
         }
+        if let Req::Wait { ids } = req {
+            return self.wait_runs(ids, reply);
+        }
         let r = if let Req::Subscribe = req {
             let (tx, rx) = mpsc::channel(256);
             self.subs.push(tx);
@@ -783,6 +874,8 @@ impl Actor {
     async fn handle(&mut self, req: Req) -> Result<String, String> {
         let ok = || json!({ "ok": true }).to_string();
         match req {
+            Req::Run(req) => self.create_run(req).await,
+            Req::Workers => self.workers(),
             Req::Create {
                 title,
                 cwd,
@@ -831,6 +924,8 @@ impl Actor {
                         title,
                         cwd,
                         workspace,
+                        kind: MissionKind::Full,
+                        solo: None,
                     },
                 );
                 // A mission the lead creates during its turn is attached to its reply.
@@ -883,7 +978,9 @@ impl Actor {
             } => self.chat(workspace, text, &files),
             Req::ChatStop { workspace } => self.chat_stop(workspace),
             Req::ChatHistory { workspace, limit } => self.chat_history(workspace, limit),
-            Req::Usage { .. } | Req::Models { .. } => unreachable!("answered in call()"),
+            Req::Usage { .. } | Req::Models { .. } | Req::Wait { .. } => {
+                unreachable!("answered in call()")
+            }
             Req::Snapshot | Req::Subscribe => Ok(self.snapshot()),
             Req::Approve { mission } | Req::Reject { mission, .. }
                 if self.mission(mission)?.phase != Phase::PlanReview =>
@@ -939,6 +1036,28 @@ impl Actor {
                         "task {task} has no pending question (--force types into its session anyway)"
                     ));
                 }
+                text_ok(&text, "the answer")?;
+                let dir = self.paths.task_dir(task.mission(), task);
+                let ask = dir.join("ask.json");
+                let helper = fs::read(&ask)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                    .is_some_and(|v| v["helper"] == true);
+                if helper {
+                    if t.status.is_finished() {
+                        return Err(format!("task {task} is already finished"));
+                    }
+                    let answered = dir.join("ask.answered.json");
+                    fs::rename(&ask, &answered).map_err(|e| e.to_string())?;
+                    if let Err(e) = solo::write_json(&dir.join("answer.json"), &text) {
+                        if let Err(restore) = fs::rename(&answered, &ask) {
+                            self.warn(format!("restoring question for task {task}: {restore}"));
+                        }
+                        return Err(format!("saving answer: {e}"));
+                    }
+                    self.emit(task.mission(), Event::Answered { task });
+                    return Ok(ok());
+                }
                 let s = t
                     .session
                     .ok_or_else(|| format!("task {task} has no session"))?;
@@ -946,8 +1065,7 @@ impl Actor {
                     .send(s, &text)
                     .await
                     .map_err(|e| e.to_string())?;
-                let dir = self.paths.task_dir(task.mission(), task);
-                let _ = fs::rename(dir.join("ask.json"), dir.join("ask.answered.json"));
+                let _ = fs::rename(ask, dir.join("ask.answered.json"));
                 self.emit(task.mission(), Event::Answered { task });
                 Ok(ok())
             }
@@ -994,6 +1112,11 @@ fn context(m: &Mission, role: Role, slice: Option<u16>, prior: &mut String, feed
         let _ = writeln!(prior, "Recon: {}", summary(t));
     }
     if role.is_qa() {
+        if m.kind == MissionKind::Solo
+            && let Some(t) = last_done(Role::Impl, None)
+        {
+            let _ = writeln!(prior, "Implementation: {}", summary(t));
+        }
         for (i, s) in m.slices.iter().enumerate() {
             if let Some(t) = last_done(Role::Impl, Some(i as u16)) {
                 let _ = writeln!(prior, "Impl {i} ({}): {}", s.name, summary(t));
@@ -1137,6 +1260,10 @@ impl Actor {
         let (seq, name) = Batch::stage(&dir, files)
             .and_then(|b| b.publish(text))
             .map_err(|e| format!("inbox: {e}"))?;
+        // Print-mode workers read their inbox between steps; their stdin is not a chat.
+        if self.mission(task.mission())?.kind == MissionKind::Solo {
+            return Ok(json!({"ok": true, "seq": seq}).to_string());
+        }
         let path = dir.join(name);
         let note = format!(
             "Inbox message {seq:04}: read {} (attachments listed there are files in the same dir).",
@@ -1227,7 +1354,14 @@ impl Actor {
         if self.ws_idx(ws).is_err() {
             return;
         }
+        if mi.kind == MissionKind::Solo && !matches!(ev, Event::MissionCreated { .. }) {
+            return;
+        }
         let text = match ev {
+            Event::MissionCreated {
+                kind: MissionKind::Solo,
+                ..
+            } => "실행 시작".to_owned(),
             Event::PhaseEntered {
                 phase: Phase::PlanReview,
                 ..
@@ -1236,7 +1370,7 @@ impl Actor {
                 phase: Phase::Done, ..
             } => "완료".to_owned(),
             Event::PhaseEntered {
-                phase: Phase::Blocked,
+                phase: Phase::Blocked | Phase::Failed,
                 ..
             } => {
                 let why = mi

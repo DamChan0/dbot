@@ -17,12 +17,14 @@ pub enum WatchMsg {
     Result(MissionId, TaskId, WorkerResult),
     BadResult(MissionId, TaskId, Box<str>),
     Ask(MissionId, TaskId, Box<str>),
+    Turn(MissionId, TaskId),
 }
 
 #[derive(Clone, Copy)]
 enum Kind {
     Result,
     Ask,
+    Turn,
 }
 
 /// Watches `<root>/missions` recursively. Only completed `result.json`/`ask.json`
@@ -47,6 +49,10 @@ pub fn spawn_watcher(
         let Some((p, (m, t, kind))) = path.and_then(|p| Some((p, parse(p)?))) else {
             return;
         };
+        if matches!(kind, Kind::Turn) {
+            let _ = tx.blocking_send(WatchMsg::Turn(m, t));
+            return;
+        }
         buf.clear();
         if File::open(p)
             .and_then(|mut f| f.read_to_end(&mut buf))
@@ -55,6 +61,7 @@ pub fn spawn_watcher(
             return;
         }
         let msg = match kind {
+            Kind::Turn => unreachable!("handled without reading the file"),
             Kind::Result => match serde_json::from_slice::<WorkerResult>(&buf) {
                 Ok(r) => WatchMsg::Result(m, t, r),
                 Err(e) => WatchMsg::BadResult(m, t, e.to_string().into()),
@@ -83,6 +90,7 @@ fn parse(p: &Path) -> Option<(MissionId, TaskId, Kind)> {
     let kind = match p.file_name()?.to_str()? {
         "result.json" => Kind::Result,
         "ask.json" => Kind::Ask,
+        "turn.done" => Kind::Turn,
         _ => return None,
     };
     let num = |p: &Path| p.file_name()?.to_str()?.parse::<u32>().ok();

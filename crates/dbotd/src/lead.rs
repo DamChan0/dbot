@@ -94,14 +94,14 @@ After creating a mission tell the user its id; it waits for plan approval unless
 }
 
 /// omp keeps its conversation as `*.jsonl` files in `--session-dir`.
-fn has_omp_session(dir: &Path) -> bool {
+pub(crate) fn has_omp_session(dir: &Path) -> bool {
     fs::read_dir(dir).is_ok_and(|d| {
         d.flatten()
             .any(|e| e.file_name().to_string_lossy().ends_with(".jsonl"))
     })
 }
 
-fn new_uuid() -> io::Result<String> {
+pub(crate) fn new_uuid() -> io::Result<String> {
     Ok(fs::read_to_string("/proc/sys/kernel/random/uuid")?
         .trim()
         .to_owned())

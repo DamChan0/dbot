@@ -240,6 +240,36 @@ pub async fn make_worktree(
     }
 }
 
+pub(crate) async fn make_run_worktree(
+    paths: &Paths,
+    id: MissionId,
+    repo: &str,
+    branch: &str,
+) -> Result<PathBuf, String> {
+    if branch.is_empty() || branch.starts_with('-') {
+        return Err(format!("bad branch name {branch:?}"));
+    }
+    let root = paths.worktrees();
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let path = root.join(format!("run-{id}-{}", slug(branch)));
+    let out = git(&[
+        "-C",
+        repo,
+        "worktree",
+        "add",
+        "-b",
+        branch,
+        "--",
+        &path.to_string_lossy(),
+    ])
+    .await?;
+    if out.status.success() {
+        Ok(path)
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

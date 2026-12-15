@@ -1,6 +1,6 @@
 #!/bin/sh
-# Scripted stand-in for an agent CLI: reads DBOT_* env, ignores the prompt (last arg),
-# writes result.json like a real worker would, then exits.
+# Scripted stand-in for an agent CLI: reads DBOT_* env, writes result.json, then exits.
+#   Solo prompt titles fake:ask, fake:recall, fake:fail-once, fake:blocked exercise those paths.
 #   DBOT_FAKE_DELAY     seconds before reporting (default 1)
 #   DBOT_FAKE_QA_FAILS  qa_verify fails slice 0 while DBOT_ROUND < this (default 1)
 #   DBOT_FAKE_SLICES    slices the planner reports (default 2; files a.txt, b.txt, f2.txt, ...)
@@ -36,6 +36,44 @@ if [ "$DBOT_ROLE" = planner ] && [ "${DBOT_FAKE_WAIT_INBOX:-0}" -gt 0 ]; then
     done
 fi
 
+solo_impl() {
+    title=$(awk '/^Title: / { print substr($0, 8); exit }' "$dir/prompt.md")
+    case $title in
+        fake:ask)
+            answer=$(dbot ask 'Use tabs or spaces?')
+            if [ -n "${DBOT_FAKE_SESSION_DIR:-}" ]; then
+                printf '%s\n' "$answer" > "$DBOT_FAKE_SESSION_DIR/memory"
+            fi
+            jq -nc --arg answer "$answer" '{status:"done",summary:$answer}'
+            ;;
+        fake:recall)
+            if [ -f "${DBOT_FAKE_SESSION_DIR:?}/memory" ]; then
+                jq -Rnc '{status:"done",summary:("remembered " + input)}' < "$DBOT_FAKE_SESSION_DIR/memory"
+            else
+                printf '%s\n' '{"status":"failed","summary":"no previous conversation"}'
+            fi
+            ;;
+        fake:fail-once)
+            if [ -e "$(dirname "$dir")/failed-once" ]; then
+                printf '%s\n' '{"status":"done","summary":"retry worked"}'
+            else
+                touch "$(dirname "$dir")/failed-once"
+                printf '%s\n' '{"status":"failed","summary":"first attempt failed"}'
+            fi
+            ;;
+        fake:blocked)
+            printf '%s\n' '{"status":"blocked","summary":"exact approval needed"}'
+            ;;
+        *)
+            printf 'hi\n' > hello.txt
+            if [ -n "${DBOT_FAKE_SESSION_DIR:-}" ]; then
+                printf 'hello.txt\n' > "$DBOT_FAKE_SESSION_DIR/memory"
+            fi
+            printf '%s\n' '{"status":"done","summary":"wrote hello.txt","files_changed":["hello.txt"]}'
+            ;;
+    esac
+}
+
 case $DBOT_ROLE in
 planner)
     json='{"status":"done","summary":"'$n' slices","slices":['
@@ -49,12 +87,16 @@ planner)
     json="$json]}"
     ;;
 impl)
-    f=$(file_of "${DBOT_SLICE:-0}")
-    echo "round $round" >> "$f"
-    json="{\"status\":\"done\",\"summary\":\"wrote $f\",\"files_changed\":[\"$f\"]}"
+    if [ "${DBOT_SOLO:-0}" = 1 ]; then
+        json=$(solo_impl)
+    else
+        f=$(file_of "${DBOT_SLICE:-0}")
+        echo "round $round" >> "$f"
+        json="{\"status\":\"done\",\"summary\":\"wrote $f\",\"files_changed\":[\"$f\"]}"
+    fi
     ;;
 qa_verify)
-    if [ "$round" -lt "${DBOT_FAKE_QA_FAILS:-1}" ]; then
+    if [ "${DBOT_SOLO:-0}" != 1 ] && [ "$round" -lt "${DBOT_FAKE_QA_FAILS:-1}" ]; then
         json='{"status":"failed","summary":"a.txt needs another pass","failed_slices":[0],"blockers":["a.txt incomplete"]}'
     else
         json='{"status":"done","summary":"verified"}'

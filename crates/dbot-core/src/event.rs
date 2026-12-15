@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{BackendKind, MissionId, Phase, Role, SessionId, TaskId, WorkerResult, WsId};
+use crate::{
+    BackendKind, MissionId, MissionKind, Phase, Role, SessionId, Solo, TaskId, WorkerResult, WsId,
+};
 
 /// Append-only mission log entry. Replaying a mission's events rebuilds its state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -14,6 +16,10 @@ pub enum Event {
         cwd: Box<str>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace: Option<WsId>,
+        #[serde(default)]
+        kind: MissionKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        solo: Option<Box<Solo>>,
     },
     PhaseEntered {
         mission: MissionId,
@@ -100,12 +106,23 @@ mod tests {
                 title: "t".into(),
                 cwd: "/tmp".into(),
                 workspace: Some(crate::WsId(2)),
+                kind: MissionKind::Full,
+                solo: None,
             },
             Event::MissionCreated {
                 id: m,
                 title: "t".into(),
                 cwd: "/tmp".into(),
                 workspace: None,
+                kind: MissionKind::Solo,
+                solo: Some(Box::new(Solo {
+                    agent: "omp".into(),
+                    model: "".into(),
+                    worker: Some("dev".into()),
+                    after: vec![MissionId(0)],
+                    qa: false,
+                    files: Vec::new(),
+                })),
             },
             Event::PhaseEntered {
                 mission: m,
@@ -158,6 +175,8 @@ mod tests {
             serde_json::from_str::<Event>(old).unwrap(),
             Event::MissionCreated {
                 workspace: None,
+                kind: MissionKind::Full,
+                solo: None,
                 ..
             }
         ));

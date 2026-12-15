@@ -39,6 +39,32 @@ pub struct Agent {
     pub oneshot_cmd: Option<Vec<Box<str>>>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Difficulty {
+    Simple,
+    Moderate,
+    Complex,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Routing {
+    simple: Option<Box<str>>,
+    moderate: Option<Box<str>>,
+    complex: Option<Box<str>>,
+}
+
+impl Routing {
+    pub fn model(&self, difficulty: Difficulty) -> Option<&str> {
+        match difficulty {
+            Difficulty::Simple => self.simple.as_deref(),
+            Difficulty::Moderate => self.moderate.as_deref(),
+            Difficulty::Complex => self.complex.as_deref(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -60,6 +86,7 @@ pub struct Config {
     pub usage_cmd: Vec<Box<str>>,
     /// Prints the model list JSON (`omp models --json`).
     pub models_cmd: Vec<Box<str>>,
+    pub routing: Routing,
     #[serde(deserialize_with = "agents")]
     pub agents: Vec<Agent>,
 }
@@ -80,6 +107,7 @@ impl Default for Config {
             lead_cmd: None,
             usage_cmd: argv(&["omp", "usage", "-j"]),
             models_cmd: argv(&["omp", "models", "--json"]),
+            routing: Routing::default(),
             agents: default_agents(),
         }
     }
