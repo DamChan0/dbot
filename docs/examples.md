@@ -4,7 +4,7 @@ Outputs below are **fake-mode excerpts** from actual CLI runs. The fake worker e
 
 ## Set up a sandbox
 
-Use two shells that share the isolated environment. `jq` is needed for the fake ask, recall, and inbox fixtures. `dbot` must already be on `PATH`.
+Use two shells that share the isolated environment. `jq` is needed for the fake ask, recall, and inbox fixtures. Put `dbot` on `PATH` first; see [Install](../README.md#install) for `npx github:DamChan0/dbot` and Git authentication.
 
 ```sh
 root=$(mktemp -d)

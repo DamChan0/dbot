@@ -5,6 +5,8 @@ description: Delegate or 위임 coding work with Dbot. Use for parallel workers,
 
 # Delegate with Dbot
 
+If `dbot` is not installed, use `npx github:DamChan0/dbot` with [read access to the private repository](https://github.com/DamChan0/dbot#install).
+
 If you installed this skill by copying or linking `skill/`, run `dbot skill install` once. It is idempotent and wires the Herdr plugin and desktop mod when available. Check `dbot skill status`; leave conflicts in place unless the user approves replacing them.
 
 - **`run`** — one scoped task. Blocks for the result unless detached. Use separate runs for independent slices.

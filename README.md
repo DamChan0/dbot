@@ -46,18 +46,20 @@ nudges, only `task_timeout_min`.
 ## Install
 
 ```sh
-./scripts/install.sh
+npx github:DamChan0/dbot
 ```
 
-Linux; the installer itself needs no sudo. Requires Rust 1.96 or newer, Cargo, and a native build toolchain. The desktop build also needs `pkg-config`, Vulkan, XKB (including `xkbcommon-x11`), Wayland, X11, and XCB development packages; the installer prints package commands for Debian/Ubuntu, Fedora, and Arch when any are missing. The desktop needs a Vulkan driver and uses the desktop file chooser through the XDG portal. Agent executables are separate prerequisites for real work.
+On Linux x86_64 with Node.js 20+, this uses the release tarball and verifies its SHA-256 before installing. The repository is private: Git needs read access first. Sign in with `gh auth login`, then run `gh auth setup-git` to let Git use that login, or configure an authenticated Git/SSH credential yourself. The installer downloads the release with authenticated `gh` or with `GH_TOKEN`/`GITHUB_TOKEN` that can read the repository contents. A token supplied to the installer does not by itself authenticate npm's initial Git fetch.
 
-The script puts `dbot`, `dbotd`, and the native GPUI `dbot-gui` in `~/.local/bin`, installs the **Dbot** launcher, and enables `dbotd.service` under systemd user services. It also installs the skill bundled in `dbot`; there is no checkout to keep for the skill itself.
+The installer puts `dbot`, `dbotd`, and `dbot-gui` in `~/.local/bin`, installs the **Dbot** launcher, enables and starts `dbotd.service`, and installs the bundled skill and available Herdr integrations. It needs no sudo. Check with `dbot skill status` and `systemctl --user is-active dbotd`.
 
-Run `./scripts/install.sh --uninstall` to remove the installed files, bundled skill, and its links. Other state, configuration, and data are retained unless you also pass `--purge`. Purging deletes Dbot's managed worktrees along with its state and settings. Use `--no-gui` for CLI only or `--no-service` when systemd is not available.
+Use `npx github:DamChan0/dbot --uninstall` to remove the installed files, service, skill, and owned links. State and configuration remain unless you add `--purge`, which also deletes Dbot's managed worktrees. Pass `--no-gui` for CLI only or `--no-service` to skip systemd.
+
+If the binary release is unavailable, npm builds from source. Use `--from-source` to require a build, or run `./scripts/install.sh` from a checkout. This path needs Rust 1.96+, Cargo, and a native toolchain. The installer prints the exact Debian/Ubuntu, Fedora, and Arch development packages needed to build the desktop. The prebuilt desktop needs a Vulkan driver, `libvulkan1`, `libxkbcommon-x11-0`, and the XDG portal for its file chooser. Install the agents separately for real work.
 
 Prebuilt Linux x86_64: download `Dbot-<version>-x86_64.AppImage` from [Releases](https://github.com/DamChan0/dbot/releases), `chmod +x` it and run it to open the desktop app. `./Dbot-….AppImage dbot <args>` runs the CLI and `… dbotd` runs the engine. The system needs `libvulkan1` and `libxkbcommon-x11-0`. To build the AppImage yourself, run `scripts/build-appimage.sh`; it needs `appimagetool` on `PATH` or `APPIMAGETOOL=/path`.
 
-To install the bundled skill from the AppImage, open **에이전트 스킬 → 설치**, or run `./Dbot-….AppImage dbot skill install`. For a release tarball, run `./dbot skill install`. The skill lives in `$XDG_DATA_HOME/dbot/skill` (default `~/.local/share/dbot/skill`); links are added to existing `~/.agents/skills` (omp and [Codex](https://developers.openai.com/codex/skills)) and `~/.claude/skills`. Foreign entries, including earlier checkout links, are reported as conflicts and left untouched unless you confirm **덮어쓰기** or pass `--force`; replacement preserves a backup and reports its path.
+To install only the bundled skill from the AppImage, open **에이전트 스킬 → 설치**, or run `./Dbot-….AppImage dbot skill install`. For an extracted release tarball, run `./bin/dbot skill install`. The skill lives in `$XDG_DATA_HOME/dbot/skill` (default `~/.local/share/dbot/skill`); links are added to existing `~/.agents/skills` (omp and [Codex](https://developers.openai.com/codex/skills)) and `~/.claude/skills`. Foreign entries, including earlier checkout links, are reported as conflicts and left untouched unless you confirm **덮어쓰기** or pass `--force`; replacement preserves a backup and reports its path.
 
 If the skill storage directory itself contains unmanaged files, move it to a backup location before installing the skill files. Herdr setup still runs. `--force` replaces conflicting registrations and links; it does not discard unmanaged storage.
 

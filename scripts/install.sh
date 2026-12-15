@@ -9,20 +9,32 @@ state=${XDG_STATE_HOME:-$HOME/.local/state}
 unit=$config/systemd/user/dbotd.service
 icon=$data/icons/hicolor/128x128/apps/dbot.png
 desktop=$data/applications/dbot.desktop
-service=true gui=true uninstall=false purge=false
-for arg; do
+service=true gui=true uninstall=false purge=false prebuilt=
+usage() {
+    printf 'Usage: %s [--no-gui] [--no-service] [--prebuilt DIR | --uninstall [--purge]]\n' "$0" >&2
+    exit 2
+}
+while (($#)); do
+    arg=$1
+    shift
     case $arg in
         --no-service) service=false ;;
         --no-gui) gui=false ;;
         --uninstall) uninstall=true ;;
         --purge) purge=true ;;
-        *) printf 'Usage: %s [--no-gui] [--no-service] [--uninstall [--purge]]\n' "$0" >&2; exit 2 ;;
+        --prebuilt)
+            [[ $# -gt 0 && -n $1 && $1 != --* && -z $prebuilt ]] || usage
+            prebuilt=$1
+            shift
+            ;;
+        *) usage ;;
     esac
 done
 if $purge && ! $uninstall; then
     echo '--purge requires --uninstall' >&2
     exit 2
 fi
+if $uninstall && [[ -n $prebuilt ]]; then usage; fi
 
 if $uninstall; then
     if $service && [[ -f $unit ]]; then
@@ -37,40 +49,64 @@ if $uninstall; then
     exit 0
 fi
 
-missing=()
-command -v cargo >/dev/null || missing+=(cargo)
-if $gui; then
-    command -v pkg-config >/dev/null || missing+=(pkg-config)
-    for module in vulkan xkbcommon xkbcommon-x11 wayland-client x11 xcb; do
-        pkg-config --exists "$module" 2>/dev/null || missing+=("$module")
+if [[ -n $prebuilt ]]; then
+    binaries=$prebuilt/bin
+    source_icon=$prebuilt/dbot.png
+    required=("$binaries/dbot" "$binaries/dbotd")
+    if $gui; then required+=("$binaries/dbot-gui"); fi
+    for binary in "${required[@]}"; do
+        if [[ ! -f $binary || ! -x $binary ]]; then
+            printf 'Missing prebuilt executable: %s\n' "$binary" >&2
+            exit 1
+        fi
     done
-fi
-if ((${#missing[@]})); then
-    printf 'Missing prerequisites: %s\n' "${missing[*]}" >&2
-    cat >&2 <<'PACKAGES'
+    if $gui && [[ ! -f $source_icon || ! -r $source_icon ]]; then
+        printf 'Missing prebuilt icon: %s\n' "$source_icon" >&2
+        exit 1
+    fi
+else
+    missing=()
+    command -v cargo >/dev/null || missing+=(cargo)
+    if $gui; then
+        command -v pkg-config >/dev/null || missing+=(pkg-config)
+        for module in vulkan xkbcommon xkbcommon-x11 wayland-client x11 xcb; do
+            pkg-config --exists "$module" 2>/dev/null || missing+=("$module")
+        done
+    fi
+    if ((${#missing[@]})); then
+        printf 'Missing prerequisites: %s\n' "${missing[*]}" >&2
+        cat >&2 <<'PACKAGES'
 sudo apt install cargo build-essential pkg-config libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev
 sudo dnf install cargo gcc pkgconf-pkg-config vulkan-loader-devel libxkbcommon-devel libxkbcommon-x11-devel wayland-devel libX11-devel libxcb-devel
 sudo pacman -S --needed rust base-devel pkgconf vulkan-headers vulkan-icd-loader libxkbcommon libxkbcommon-x11 wayland libx11 libxcb
 PACKAGES
-    exit 1
-fi
-
-cd -- "$repo"
-cargo build --release --locked
-if $gui; then
-    cargo build --release --locked -p dbot-gpui
+        exit 1
+    fi
+    cd -- "$repo"
+    cargo build --release --locked
+    if $gui; then
+        cargo build --release --locked -p dbot-gpui
+    fi
+    binaries=${CARGO_TARGET_DIR:-target}/release
+    source_icon=apps/dbot-gpui/dbot.png
 fi
 install -d -- "$bin"
-install -m755 -- target/release/dbot target/release/dbotd "$bin/"
+install -m755 -- "$binaries/dbot" "$binaries/dbotd" "$bin/"
 if $gui; then
-    install -m755 -- target/release/dbot-gui "$bin/"
-    install -Dm644 -- apps/dbot-gpui/dbot.png "$icon"
+    install -m755 -- "$binaries/dbot-gui" "$bin/"
+    install -Dm644 -- "$source_icon" "$icon"
     install -d -- "$(dirname -- "$desktop")"
-    cat > "$desktop" <<'DESKTOP'
+    # The desktop launcher cannot assume the login shell's PATH.
+    desktop_exec=${bin//\\/\\\\\\\\}
+    desktop_exec=${desktop_exec//\"/\\\"}
+    desktop_exec=${desktop_exec//\$/\\\$}
+    desktop_exec=${desktop_exec//\`/\\\`}
+    desktop_exec=${desktop_exec//%/%%}
+    cat > "$desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Dbot
-Exec=dbot-gui
+Exec="$desktop_exec/dbot-gui"
 Icon=dbot
 Categories=Development;
 Terminal=false
@@ -113,4 +149,5 @@ UNIT
 fi
 
 socket=${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/dbot.sock}
-printf 'Checklist:\n  Add %s to PATH if needed.\n  Run: dbot status\n  Socket: %s\n' "$bin" "${socket:-$state/dbot/dbot.sock}"
+printf 'Checklist:\n  Add %s to PATH if needed.\n  Run: dbot skill status\n  Socket: %s\n' "$bin" "${socket:-$state/dbot/dbot.sock}"
+if $service; then printf '  Run: systemctl --user is-active dbotd\n'; fi

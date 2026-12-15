@@ -7,11 +7,13 @@ cd "$root"
 version=$(awk -F'"' '/^version/{print $2; exit}' Cargo.toml)
 tool=${APPIMAGETOOL:-appimagetool}
 [[ ${SKIP_BUILD:-0} == 1 ]] || cargo build --workspace --release --locked
+SKIP_BUILD=1 scripts/build-tarball.sh
+release=${CARGO_TARGET_DIR:-target}/release
 
 app=target/appimage/Dbot.AppDir
 rm -rf "$app"
 mkdir -p "$app/usr/bin" "$app/usr/share/applications" "$app/usr/share/icons/hicolor/128x128/apps"
-install -m755 target/release/dbot target/release/dbotd target/release/dbot-gui "$app/usr/bin/"
+install -m755 "$release/dbot" "$release/dbotd" "$release/dbot-gui" "$app/usr/bin/"
 install -m644 apps/dbot-gpui/dbot.png "$app/usr/share/icons/hicolor/128x128/apps/dbot.png"
 cp "$app/usr/share/icons/hicolor/128x128/apps/dbot.png" "$app/dbot.png"
 ln -s dbot.png "$app/.DirIcon"

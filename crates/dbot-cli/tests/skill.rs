@@ -110,7 +110,6 @@ fn bundled_integrations_match_checkout_when_herdr_is_absent() {
         "herdr-plugin/herdr-plugin.toml",
         "herdr-plugin/README.md",
         "herdr-app-mod/README.md",
-        "herdr-app-mod/dbot/.gitignore",
         "herdr-app-mod/dbot/mod.json",
         "herdr-app-mod/dbot/main.js",
     ];

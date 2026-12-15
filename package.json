@@ -1,0 +1,18 @@
+{
+  "name": "dbot",
+  "version": "0.1.1",
+  "private": true,
+  "description": "Install Dbot, its desktop app, and its agent skill",
+  "bin": { "dbot-install": "npm/install.mjs" },
+  "engines": { "node": ">=20" },
+  "files": [
+    "npm/install.mjs",
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/",
+    "apps/dbot-gpui/",
+    "skill/",
+    "integrations/",
+    "scripts/"
+  ]
+}
