@@ -144,7 +144,7 @@
     untrack(() => {
       const s = saved.get(mission.id);
       if (s) box.scrollTo({ left: s.left, top: s.top, behavior: 'auto' });
-      else reveal(colRect(layout.cols.at(-1)), false);
+      else if (layout.cols.length) reveal(colRect(layout.cols.at(-1)), false);
     });
   });
 

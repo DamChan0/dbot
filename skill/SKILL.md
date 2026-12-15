@@ -1,48 +1,42 @@
 ---
 name: dbot
-description: Hand a multi-step coding task to Dbot, which runs it as a mission (plan → approval → recon → parallel implementation → QA with rework) with agent workers. Use when the user asks to "run this with dbot", "start a dbot mission", or to check, approve or answer a running mission.
+description: Delegate coding tasks through Dbot. Use for one-off tasks, parallel runs, follow-ups with named workers, or full missions that need a reviewed plan and QA.
 ---
 
-# Dbot
+# Delegate with Dbot
 
-`dbot` is a CLI for the `dbotd` engine. Any `dbot` command starts the daemon if it is not running.
-
-## Phases
-
-`plan → plan_review → recon → impl → qa → done`, or `blocked`.
-
-- **plan**: one planner splits the goal into slices. Each slice owns a set of files and may depend on other slices.
-- **plan_review**: the mission waits for `dbot approve <m>`, or `dbot reject <m> "<what to change>"` to re-plan (the planner gets the rejected plan and the reason). Show the user the slices from `dbot status` first and let them decide; do not approve on your own unless they told you to.
-- **recon**: one read-only worker reports the current code and the test commands.
-- **impl**: one worker per slice. A slice starts after its dependencies, with up to `max_workers` at once.
-- **qa**: `qa_verify` (build/test/acceptance), `qa_review` (a reviewer from a different model family) and `qa_ui` (only for UI changes). Slices that fail go back to their implementer for the next round. A mission that still fails after `max_rounds` rounds becomes `blocked`.
-- Workers report only through `result.json` and `ask.json`. Terminal output is never parsed.
-
-## Commands
+Use `dbot run` for a concrete task. Specify the scope, files, acceptance checks and working directory. Use `dbot mission create` when a planner should split the work and you need plan approval and QA with rework.
 
 ```sh
-dbot mission create "<goal with acceptance criteria>" --cwd <repo>   # prints "mission N"
-dbot status                    # every mission and its tasks; --json for the full snapshot
-dbot approve N | dbot reject N "<reason>"
-dbot answer <task> "<text>"    # reply when status shows "asks: ..." (--force without a question)
-dbot send <task> "<message>" --file /absolute/path  # running worker's inbox; repeat --file up to 16
-dbot retry <task>              # run a failed/blocked/stalled task again; resumes a blocked mission
-dbot tail <session>            # recent terminal output of a PTY worker
-dbot cancel N
-dbot ws create <name> --cwd <repo> [--branch b] [--notes "..."] [--context file]...   # workspace w0, w1...
-dbot ws list | dbot ws rm <w>  # rm keeps the folder/worktree; refused while a mission runs
-dbot chat <w> "<message>" [--file /absolute/path]  # talk to the lead; may start a mission
-dbot mission create "<goal>" --workspace <w>   # or env DBOT_WORKSPACE; --cwd defaults to the workspace's
-dbot usage [--refresh]         # AI usage limits (omp usage -j, cached 2 min)
+dbot run "Fix the parser; run the parser tests" --cwd /repo --json
+dbot run @worker-spec.md --cwd /repo --file /tmp/design.png --agent omp --difficulty moderate --qa
+dbot run "Implement the CLI" --cwd /repo --worker cli --worktree new
+dbot run "Address the review findings" --cwd /repo --worker cli
+dbot workers
 ```
 
-A workspace groups missions of one folder and gives its workers the notes and context files. Inside a lead turn (`DBOT_WORKSPACE` is set) create missions with `dbot mission create "<goal>" --workspace "$DBOT_WORKSPACE"`.
+Each named worker keeps its conversation and working directory; follow-ups queue. Use different names and `--worktree new` for workers that must edit in isolation. Follow-ups use the original `--cwd` and omit `--worktree`. `--model` overrides a configured difficulty route. `--workspace w0` groups the run with the workspace and supplies its default cwd.
 
-## Using it
+## Parallel work and dependencies
 
-1. Write the title as a full goal with acceptance criteria. Pass `--cwd` as the repo root.
-2. Run `dbot status` until the phase is `plan_review`, show the plan summary to the user, then approve or reject as they decide.
-3. Look for `asks:` lines and answer them. A `stalled` task has run longer than `task_timeout_min`; check it with `dbot tail`, then `dbot retry <task>` if it is stuck. A `blocked` mission can be resumed with `dbot retry` on its blocked task once the cause is fixed.
-4. When the mission is `done`, review the diff yourself. Workers never push or deploy, and neither should you without the user's approval.
+```sh
+a=$(dbot run "Implement A" --cwd /repo --detach)
+b=$(dbot run "Implement B" --cwd /repo --detach)
+c=$(dbot run "Validate A and B" --cwd /repo --after "$a" --after "$b" --detach)
+dbot wait --all --json
+# Or wait for these IDs only, including any that already finished:
+dbot wait "$a" "$b" "$c" --json
+```
 
-Workers run with tool approval turned off, so use repos that can be reset.
+`--detach` prints only the ID. `wait` blocks without polling; `--all` takes the presently unsettled solo runs. Run/wait exit 0 on success, 1 for failure, 2 for blocked or cancelled. Read every result before acting on it.
+
+## Communicate and supervise
+
+- `dbot status --json`: run, task and session IDs, pending questions and results.
+- Inside a worker, `dbot ask "question"` waits and prints the answer. The coordinator replies with `dbot answer <task> "answer"`.
+- `dbot send <task> "message" --file /absolute/path`: send text and files to a running worker; repeat `--file` as needed. Print-mode workers check their inbox between steps.
+- `dbot retry <task>` starts another attempt; `dbot cancel <id>` stops the run. `dbot tail <session>` reads recent PTY output.
+- `dbot usage [--refresh]` checks provider usage.
+- For full missions, inspect the proposed plan and get authorization before `dbot approve <id>`; `dbot reject <id> "reason"` sends it back for revision.
+
+Workers must not push, SSH, deploy, or publish. If any is required, report `blocked` with the exact command and reason. The prompt is not a sandbox: delegate only in a trusted working directory and inspect the resulting diff.

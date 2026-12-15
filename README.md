@@ -1,6 +1,7 @@
 # dbot
 
-A small Rust daemon that runs a coding *mission* with a team of agent CLIs (omp, claude, codex):
+A small Rust daemon that delegates coding tasks to agent CLIs (omp, Claude Code, Codex).
+Use a solo run for one task, or a full mission for planned, parallel implementation:
 
 ```
 Plan → PlanReview (you approve) → Recon → Impl (parallel slices) → QA → Done
@@ -8,8 +9,7 @@ Plan → PlanReview (you approve) → Recon → Impl (parallel slices) → QA �
 ```
 
 Workers run in Orca terminal tabs when Orca is running (you watch them live), otherwise in
-PTYs owned by the daemon. Workers report only through `result.json` / `ask.json` in their task
-directory; the engine never parses their terminal output.
+PTYs owned by the daemon. Task results come from `result.json`; questions use `ask.json`.
 
 ## Build
 
@@ -17,6 +17,49 @@ directory; the engine never parses their terminal output.
 cargo build --release
 # binaries: target/release/dbot (CLI + daemon) and target/release/dbotd (daemon only)
 ```
+
+## Delegate a single task
+
+```sh
+dbot run "write hello.txt containing hi" --cwd ./project --agent omp --model gpt-6.2-sol --worker dev
+dbot run "what file did you write?" --cwd ./project --worker dev --json
+dbot workers
+
+a=$(dbot run @spec.md --cwd ./project --file screenshot.png --worktree new --name fix-a --detach)
+b=$(dbot run "verify the API after A succeeds" --cwd ./project --after "$a" --detach)
+dbot wait "$a" "$b" --json
+dbot wait --all
+```
+
+`run` skips planning and approval. `--qa` adds one verification turn. Use `--workspace w0`
+to group the run with a workspace and use its folder if `--cwd` is omitted. `--detach`
+prints just the ID. `wait` subscribes once: explicit IDs include already settled runs;
+`--all` takes the set of unsettled solo runs at the time of the call. Exit status is 0 for
+success, 1 for failure, 2 for a blocker or cancellation (highest status across runs).
+`dbot cancel <id>` stops a run; `dbot retry <task>` starts another attempt of a failed,
+blocked or stalled task. An unsuccessful `--after` prerequisite blocks its dependents.
+
+`--worktree new` creates a Git branch from `HEAD` and a linked worktree under Dbot's data
+directory. `--name` sets the branch (default `dbot-run-<id>`). For named follow-ups, use the
+original folder and omit `--worktree`; the worker keeps its worktree. Dbot does not merge,
+push or remove worktrees.
+
+`--model` wins over `[routing]` for `--difficulty simple|moderate|complex`. Without either
+selection, the agent picks its default model. A named worker keeps its original agent,
+model and working directory, and queues follow-ups in order. Each turn starts a new
+process, not a new conversation. Dbot stores the handle under
+`$XDG_STATE_HOME/dbot/workers/<name>/`:
+
+| Agent | Session continuation (flags checked with the agent CLI's help) |
+|---|---|
+| omp | `--print --session-dir <worker>/session`; add `--continue` (`-c`) when its JSONL exists. No `--resume` picker. |
+| Claude Code | `--print --session-id <uuid>` on the first turn, `--print --resume <uuid>` on the next. |
+| Codex | First `exec --json`, capture the `thread.started` ID; then `exec resume <id>` (not `--last`). |
+
+Inside a worker, `dbot ask "question"` waits for `dbot answer <task> "answer"` and prints
+the answer. Use `dbot status` to find the task ID and its question. `--file` is repeatable
+and uses the same attachment handling as `send`; `@spec.md` stages the specification as
+the first attachment.
 
 ## Run a mission with the fake worker
 
@@ -55,8 +98,8 @@ target/release/dbot cancel 0
 `dbot status --json` prints the full snapshot. A daemon started by the CLI logs to
 `$XDG_STATE_HOME/dbot/dbotd.log` and runs in `/`. `--cwd` must be an existing directory.
 
-- `answer` types the text into the worker's terminal and needs a pending question; `--force`
-  sends it anyway (e.g. to get past an agent's own dialog).
+- `answer` writes the reply for `dbot ask`. For a legacy `ask.json` it types the text into
+  the worker's terminal; `--force` can type without a pending question.
 - `retry` on a blocked mission resumes it: every failed or blocked task of that phase runs
   again. A task still running is stopped first.
 - `cancel` and `timeout_action = "kill"` send SIGTERM to the worker's process group and SIGKILL
@@ -82,8 +125,8 @@ dbot send 0 "Review this screenshot" --file /tmp/screen.png
 dbot chat w0 "What does this show?" --file /tmp/screen.png --file /tmp/context.txt
 ```
 
-`send` works only while the worker is running. It saves an inbox message, then notifies
-the worker's PTY or Orca session. `answer` still replies directly to an outstanding question.
+`send` works only while the worker is running. It saves an inbox message. Interactive
+workers get a terminal notification; print-mode solo workers check the inbox between steps.
 Repeat `--file` up to 16 times: use absolute paths to regular files, not symlinks.
 The daemon first tries a hard link, then copies if linking is unavailable. A hard-linked
 attachment shares the original inode: do not edit the original in place if you want to
@@ -173,7 +216,7 @@ an unknown agent stops the daemon with the line and column; nothing falls back t
 
 ```toml
 backend = "auto"          # auto (Orca if running, else pty) | pty | orca
-max_workers = 4           # concurrent workers per mission (not across missions)
+max_workers = 4           # concurrent solo turns daemon-wide; slices per full mission
 max_rounds = 3            # QA → Impl rework rounds before the mission is blocked
 task_timeout_min = 45     # a task running longer is...
 timeout_action = "mark"   # ...shown as stalled ("mark") or stopped and blocked ("kill")
@@ -185,6 +228,11 @@ lead_timeout_secs = 600   # a lead turn running longer is killed
 lead_cmd = ["sh", "-c", "echo $1", "lead"]   # replaces the real lead; the message is appended (tests)
 usage_cmd = ["omp", "usage", "-j"]          # what `dbot usage` runs
 models_cmd = ["omp", "models", "--json"]    # lists the models the GUI's session form offers
+
+[routing]
+simple = "gpt-6.2-sol"
+moderate = "gpt-6.2-sol"
+complex = "gpt-6.2-sol"
 
 # Override or add an agent. "Read <task dir>/prompt.md and follow it exactly." is appended as
 # the last argument. oneshot_cmd (optional) runs every role but impl: those sessions are never
@@ -213,16 +261,28 @@ npx tauri dev                    # hot-reload development
 
 Needs the WebKitGTK 4.1 development packages (`libwebkit2gtk-4.1-dev`).
 
+## Install locally
+
+From the repo root, after building both release targets:
+
+```sh
+install -d "$HOME/.local/bin" "$HOME/.agents/skills"
+install -m755 target/release/dbot target/release/dbotd apps/dbot-gui/src-tauri/target/release/dbot-gui "$HOME/.local/bin/"
+ln -sfnT "$PWD/skill" "$HOME/.agents/skills/dbot"
+if [ -d "$HOME/.claude/skills" ]; then ln -sfnT "$PWD/skill" "$HOME/.claude/skills/dbot"; fi
+systemctl --user restart dbotd    # if you already installed the user service
+```
+
 ## Files
 
 - `$XDG_STATE_HOME/dbot/missions/<m>/events.jsonl`: event log, one JSON object per line with
   `ts` (unix ms); the daemon replays it on start.
-- `$XDG_STATE_HOME/dbot/missions/<m>/tasks/<t>/`: `prompt.md`, `result.json`, `ask.json`.
-  An unparseable result is moved to `result.bad.json` and the worker is asked to rewrite it
-  (twice, then the task fails). An answered question becomes `ask.answered.json`.
+- `$XDG_STATE_HOME/dbot/missions/<m>/tasks/<t>/`: `prompt.md`, `result.json`, `ask.json`, `answer.json`.
+  In a full mission an unparseable result is moved to `result.bad.json` and the worker is
+  asked to rewrite it (twice, then the task fails). An answered question becomes `ask.answered.json`.
 - `$XDG_RUNTIME_DIR/dbot.sock` (mode 0600): line-delimited JSON API used by the CLI. Without
   `XDG_RUNTIME_DIR` it is `$XDG_STATE_HOME/dbot/dbot.sock` (state dir 0700). SIGTERM/SIGINT
   remove it.
 - `$XDG_STATE_HOME/dbot/workspaces/<w>/`: `workspace.json`, `chat.jsonl` (`ts`, `role`, `text`,
   `mission?`), `lead/` (the lead's session, `brief.md`, `stderr.log`).
-- `$XDG_DATA_HOME/dbot/worktrees/<w>-<branch>/`: worktrees made by `ws create --branch`.
+- `$XDG_DATA_HOME/dbot/worktrees/`: linked worktrees made by `ws create --branch` and `run --worktree new`.

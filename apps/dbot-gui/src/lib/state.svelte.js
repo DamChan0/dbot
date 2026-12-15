@@ -29,6 +29,7 @@ export const PHASE_LABEL = {
   impl: '구현',
   qa: '검증',
   done: '완료',
+  failed: '실패',
   blocked: '막힘',
 };
 export const ROLE_LABEL = {
@@ -57,6 +58,8 @@ const ROLE_PHASE = {
   qa_ui: 'qa',
 };
 export const roleTaskPhase = (role) => ROLE_PHASE[role];
+export const problem = (phase) => phase === 'blocked' || phase === 'failed';
+export const settled = (phase) => phase === 'done' || problem(phase);
 const FINISHED = new Set(['done', 'failed', 'blocked', 'retried']);
 export const isFinished = (status) => FINISHED.has(status);
 
@@ -139,8 +142,13 @@ class Store {
     return this.workspaces.find((w) => w.id === id);
   }
 
+  get standaloneRuns() {
+    return this.missions.filter((m) => m.workspace == null && m.kind === 'solo');
+  }
+
   /** Missions of the focused workspace, newest last. */
   get wsMissions() {
+    if (this.ws == null) return this.standaloneRuns;
     return this.missions.filter((m) => m.workspace === this.ws);
   }
 
@@ -148,21 +156,18 @@ class Store {
   selectWs(id) {
     this.ws = id;
     this.session = null;
-    if (id == null) {
-      this.selected = null;
-      return;
-    }
+    // Without a workspace, show CLI runs in the standalone list.
     const ms = this.wsMissions;
-    const open = ms.findLast((m) => !['done', 'blocked'].includes(m.phase));
+    const open = ms.findLast((m) => !settled(m.phase));
     this.select((open ?? ms.at(-1))?.id ?? null);
-    if (!this.chats[id]) this.loadChat(id);
+    if (id != null && !this.chats[id]) this.loadChat(id);
   }
 
   #snapshot(s) {
     this.backend = s.backend;
     this.missions = s.missions;
     this.workspaces = s.workspaces ?? [];
-    if (this.ws == null || !this.workspace(this.ws)) this.selectWs(this.workspaces[0]?.id ?? null);
+    if ((this.ws != null && !this.workspace(this.ws)) || (this.ws == null && this.selected == null)) this.selectWs(this.workspaces[0]?.id ?? null);
     else if (this.selected == null || !this.mission(this.selected)) this.selectWs(this.ws);
     // History is read on demand: reload what we show after a reconnect, drop the rest.
     for (const id of Object.keys(this.chats)) if (!this.workspaces.some((w) => String(w.id) === id)) delete this.chats[id];
@@ -187,7 +192,8 @@ class Store {
         id: ev.id,
         title: ev.title,
         cwd: ev.cwd,
-        phase: 'plan',
+        phase: ev.kind === 'solo' ? 'impl' : 'plan',
+        kind: ev.kind ?? 'full',
         round: 0,
         cancelled: false,
         slices: [],
@@ -195,7 +201,8 @@ class Store {
         workspace: ev.workspace ?? null,
         tasks: [],
       });
-      if (ev.workspace != null && ev.workspace === this.ws && (this.selected == null || this.mission(this.selected)?.phase === 'done')) {
+      if ((ev.workspace ?? null) === this.ws && (ev.workspace != null || ev.kind === 'solo')
+          && (this.selected == null || settled(this.mission(this.selected)?.phase))) {
         this.select(ev.id);
       }
       this.toast(`미션 ${ev.id}을 시작했어요`);
@@ -215,7 +222,7 @@ class Store {
           this.celebrate = mid;
           this.toast(`미션 ${mid}을 마쳤어요`, 'success');
         }
-        if (ev.phase === 'blocked') this.toast(`미션 ${mid}이 막혔어요`, 'error');
+        if (problem(ev.phase)) this.toast(`미션 ${mid}: ${PHASE_LABEL[ev.phase]}`, 'error');
         break;
       case 'TaskQueued':
         m.tasks.push({
@@ -406,7 +413,8 @@ export function progress(m) {
   if (m.phase === 'done') return 1;
   const weights = { plan: 0, plan_review: 0.12, recon: 0.2, impl: 0.3, qa: 0.72 };
   const span = { plan: 0.12, plan_review: 0.08, recon: 0.1, impl: 0.42, qa: 0.28 };
-  const phase = m.phase === 'blocked' ? lastPhase(m) : m.phase;
+  if (m.kind === 'solo') return m.phase === 'qa' ? 0.75 : 0;
+  const phase = problem(m.phase) ? lastPhase(m) : m.phase;
   const inPhase = m.tasks.filter((t) => roleTaskPhase(t.role) === phase && t.round === m.round);
   const done = inPhase.filter((t) => isFinished(t.status)).length;
   const frac = inPhase.length ? done / inPhase.length : 0;
@@ -423,6 +431,7 @@ export function columns(m) {
   const cols = [];
   let planners = 0;
   for (const t of m.tasks) {
+    if (m.kind === 'solo' && t.status === 'retried') continue;
     const phase = roleTaskPhase(t.role);
     // A rejected plan stays in the graph; its re-plan gets a column of its own.
     const key = phase === 'plan' ? `plan:${planners++}` : `${phase}:${phase === 'recon' ? 0 : t.round}`;

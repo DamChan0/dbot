@@ -1,17 +1,17 @@
 <script>
   import Stepper from './Stepper.svelte';
   import Graph from './Graph.svelte';
-  import { store, roleTaskPhase, taskLabel, shortId, ROLE_LABEL } from './state.svelte.js';
+  import { store, roleTaskPhase, taskLabel, shortId, ROLE_LABEL, problem, settled } from './state.svelte.js';
 
   let { m } = $props();
 
   const planner = $derived(m.tasks.findLast((t) => t.role === 'planner' && t.result));
   const asks = $derived(m.tasks.filter((t) => t.ask));
   const blocker = $derived(
-    m.phase === 'blocked' ? m.tasks.findLast((t) => t.status === 'blocked' || t.status === 'failed') : null,
+    problem(m.phase) ? m.tasks.findLast((t) => t.status === 'blocked' || t.status === 'failed') : null,
   );
   const blockedAt = $derived(blocker ? roleTaskPhase(blocker.role) : null);
-  const terminal = $derived(m.phase === 'done' || m.phase === 'blocked');
+  const terminal = $derived(settled(m.phase));
   const counts = $derived.by(() => {
     const c = { running: 0, done: 0, total: m.tasks.length };
     for (const t of m.tasks) {
@@ -40,7 +40,7 @@
 <section class="detail">
   <header class="head">
     <div class="title">
-      <div class="label">미션 #{m.id}</div>
+      <div class="label">{m.kind === 'solo' ? '단독 실행' : '미션'} #{m.id}</div>
       <h1 title={m.title}>{m.title}</h1>
       <div class="sub">
         <span class="mono">{m.cwd}</span>
@@ -66,9 +66,11 @@
     </div>
   </header>
 
-  <div class="stepper">
-    <Stepper phase={m.phase} round={m.round} {blockedAt} />
-  </div>
+  {#if m.kind !== 'solo'}
+    <div class="stepper">
+      <Stepper phase={m.phase} round={m.round} {blockedAt} />
+    </div>
+  {/if}
 
   {#if m.phase === 'plan_review' && planner}
     <div class="card review">

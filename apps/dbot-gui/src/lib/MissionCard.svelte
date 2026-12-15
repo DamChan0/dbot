@@ -1,15 +1,15 @@
 <script>
   import Ring from './Ring.svelte';
-  import { store, alerts, progress, taskLabel, PHASE_LABEL } from './state.svelte.js';
+  import { store, progress, taskLabel, PHASE_LABEL, problem, settled } from './state.svelte.js';
 
   let { m, onfocus } = $props();
 
   const planner = $derived(m.tasks.findLast((t) => t.role === 'planner' && t.result));
   const asks = $derived(m.tasks.filter((t) => t.ask));
   const failed = $derived(
-    m.phase === 'blocked' && !m.cancelled ? m.tasks.findLast((t) => t.status === 'failed' || t.status === 'blocked') : null,
+    problem(m.phase) && !m.cancelled ? m.tasks.findLast((t) => t.status === 'failed' || t.status === 'blocked') : null,
   );
-  const terminal = $derived(m.phase === 'done' || m.phase === 'blocked');
+  const terminal = $derived(settled(m.phase));
   const focused = $derived(store.selected === m.id);
 
   let rejecting = $state(false);
@@ -31,11 +31,12 @@
 
 <article class="card" class:focused aria-label="미션 {m.id}: {m.title}">
   <header>
-    <Ring value={progress(m)} size={30} stroke={3} done={m.phase === 'done'} blocked={m.phase === 'blocked'} />
+    <Ring value={progress(m)} size={30} stroke={3} done={m.phase === 'done'} blocked={problem(m.phase)} />
     <div class="head">
       <strong title={m.title}>{m.title}</strong>
       <span class="phase {m.phase}">
         {m.cancelled ? '취소됨' : PHASE_LABEL[m.phase]}{m.round > 0 ? `, ${m.round}회차` : ''}
+        {#if m.kind === 'solo'}<span class="kind">단독 실행</span>{/if}
       </span>
     </div>
     <button class="btn sm ghost" onclick={onfocus} aria-pressed={focused}>{focused ? '그래프 보는 중' : '그래프 보기'}</button>
@@ -151,8 +152,15 @@
   .phase.done {
     color: var(--success);
   }
-  .phase.blocked {
+  .phase.blocked, .phase.failed {
     color: var(--danger);
+  }
+  .kind {
+    margin-left: var(--s2);
+    padding: 1px var(--s1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    color: var(--muted);
   }
   .body {
     display: grid;

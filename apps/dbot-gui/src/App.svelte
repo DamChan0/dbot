@@ -2,6 +2,7 @@
   import Rail from './lib/Rail.svelte';
   import Chat from './lib/Chat.svelte';
   import FlowPane from './lib/FlowPane.svelte';
+  import MissionCard from './lib/MissionCard.svelte';
   import SessionForm from './lib/SessionForm.svelte';
   import SessionPanel from './lib/SessionPanel.svelte';
   import Toasts from './lib/Toasts.svelte';
@@ -45,6 +46,14 @@
         />
       {/key}
       {#if graphOpen}<FlowPane />{/if}
+    {:else if store.standaloneRuns.length}
+      <section class="first standalone" aria-label="단독 실행">
+        <h1>단독 실행</h1>
+        {#each Array.from(store.standaloneRuns).reverse() as m (m.id)}
+          <MissionCard {m} onfocus={() => focusMission(m.id)} />
+        {/each}
+      </section>
+      <FlowPane />
     {:else}
       <div class="first">
         <h1>첫 세션을 만들어 볼까요</h1>
@@ -128,6 +137,12 @@
     overflow-y: auto;
     max-height: 100%;
     color: var(--muted);
+  }
+  .standalone {
+    flex: 1;
+    margin: 0;
+    align-content: start;
+    min-width: 0;
   }
   .first h1 {
     font-size: 24px;

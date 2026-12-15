@@ -39,6 +39,13 @@
   </div>
 
   <nav class="list" aria-label="Dbot 세션">
+    {#if store.standaloneRuns.length}
+      {@const n = need(null)}
+      <button class="item" class:active={store.ws == null} aria-current={store.ws == null} onclick={() => store.selectWs(null)}>
+        <span class="name">단독 실행</span>
+        {#if n > 0}<span class="alert" aria-label="내 확인이 필요한 항목 {n}개">{n}</span>{/if}
+      </button>
+    {/if}
     {#each store.workspaces as w (w.id)}
       {@const n = need(w.id)}
       <button class="item" class:active={store.ws === w.id} aria-current={store.ws === w.id} onclick={() => store.selectWs(w.id)}>

@@ -13,7 +13,7 @@
         <span class="sr">미션 선택</span>
         <select class="input" value={store.selected} onchange={(e) => store.select(Number(e.currentTarget.value))}>
           {#each ms as m (m.id)}
-            <option value={m.id}>#{m.id} {m.title} ({m.cancelled ? '취소됨' : PHASE_LABEL[m.phase]})</option>
+            <option value={m.id}>{m.kind === 'solo' ? '단독 ' : ''}#{m.id} {m.title} ({m.cancelled ? '취소됨' : PHASE_LABEL[m.phase]})</option>
           {/each}
         </select>
       </label>
