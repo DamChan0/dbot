@@ -2,8 +2,6 @@
 resolver = "3"
 members = ["crates/*", "apps/dbot-gpui"]
 default-members = ["crates/*"]
-# Tauri app: needs the built frontend (npm), so it builds on its own.
-exclude = ["apps/dbot-gui/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
