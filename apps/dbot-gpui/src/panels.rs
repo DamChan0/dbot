@@ -1,0 +1,171 @@
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use dbot_core::BackendKind;
+use gpui::{Context, IntoElement, Window, div, prelude::*, px, rgb};
+
+use crate::{
+    ACCENT, BORDER, Dbot, MUTED, SURFACE, button,
+    engine::{self, Operation, Reply},
+    session::{add_unique, basename, path_options},
+};
+
+impl Dbot {
+    pub fn operation(
+        &mut self,
+        op: Operation,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Reply, &mut Context<Self>) + 'static,
+    ) {
+        self.operation_with_result(op, cx, |v, r, cx| match r {
+            Ok(r) => done(v, r, cx),
+            Err(error) => v.error = Some(error),
+        });
+    }
+
+    pub fn operation_with_result(
+        &mut self,
+        op: Operation,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<Reply, String>, &mut Context<Self>) + 'static,
+    ) {
+        self.error = None;
+        let socket = self.socket.clone();
+        let job = cx.background_spawn(async move { engine::act(&socket, op) });
+        cx.spawn(async move |v, cx| {
+            let result = job.await;
+            let _ = v.update(cx, |v, cx| {
+                done(v, result, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn pick_chat_files(&mut self, cx: &mut Context<Self>) {
+        if !self.connected || self.sending || self.selection.is_none() {
+            return;
+        }
+        let selected = self.selection;
+        let picker = cx.prompt_for_paths(path_options(false));
+        cx.spawn(async move |v, cx| {
+            let result = picker.await;
+            let _ = v.update(cx, |v, cx| {
+                if v.selection != selected || v.sending {
+                    return;
+                }
+                match result {
+                    Ok(Ok(Some(paths))) => add_unique(&mut v.files, paths),
+                    Ok(Err(err)) => v.error = Some(err.to_string()),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn file_link(&self, path: PathBuf, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        button(
+            gpui::ElementId::Name(path.to_string_lossy().into_owned().into()),
+            basename(&path),
+        )
+        .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&path)))
+    }
+
+    pub fn schedule_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.usage_timer = None;
+        if !(self.engine_panel && window.is_window_active()) {
+            return;
+        }
+        let period = Duration::from_secs(dbotd::usage::CACHE_SECS);
+        let delay = self
+            .usage_at
+            .map_or(Duration::ZERO, |at| period.saturating_sub(at.elapsed()));
+        if delay.is_zero() {
+            self.refresh_usage(false, cx);
+        }
+        let timer = cx
+            .background_executor()
+            .timer(if delay.is_zero() { period } else { delay });
+        self.usage_timer = Some(cx.spawn_in(window, async move |v, cx| {
+            timer.await;
+            let _ = v.update_in(cx, |v, w, cx| v.schedule_usage(w, cx));
+        }));
+    }
+
+    fn refresh_usage(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        if !self.connected || self.usage_pending {
+            return;
+        }
+        self.usage_at = Some(Instant::now());
+        self.usage_pending = true;
+        self.operation_with_result(Operation::Usage { refresh }, cx, |v, r, _| {
+            v.usage_pending = false;
+            match r {
+                Ok(r) => v.usage = r.items,
+                Err(e) => v.error = Some(e),
+            }
+        });
+    }
+
+    pub fn engine_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let start_disabled = self.form_busy;
+        div().id("engine-panel").absolute().bottom_4().left_4().w(px(380.)).max_h(px(575.)).overflow_y_scroll().p_4().flex().flex_col().gap_2()
+            .bg(rgb(SURFACE)).border_1().border_color(rgb(BORDER)).rounded_md()
+            .child(div().flex().justify_between().child(div().text_lg().child("엔진 설정"))
+                .child(button("close-engine", "닫기").on_click(cx.listener(|v, _, window, cx| { v.engine_panel = false; v.schedule_usage(window, cx); cx.notify(); }))))
+            .child(div().text_color(rgb(MUTED)).child(format!("{} · {}", if self.connected {"연결됨"} else {"연결 끊김"},match self.backend {
+                Some(BackendKind::Pty) => "PTY", Some(BackendKind::Orca) => "Orca", None => "대기",
+            })))
+            .when(!self.connected, |p| p.child(button("start-engine", "엔진 시작").on_click(cx.listener(|v, _, _, cx| {
+                let socket = v.socket.clone();
+                let runtime = v.runtime.clone();
+                let fake = v.fake;
+                let job = cx.background_spawn(async move { runtime.ensure(&socket, fake) });
+                cx.spawn(async move |v, cx| if let Err(error) = job.await {
+                    let _ = v.update(cx, |v, cx| { v.error = Some(error); cx.notify(); });
+                }).detach();
+            }))))
+            .child(button("fake-engine", if self.fake { "가짜 작업자 끄기" } else { "가짜 작업자 켜기" })
+                .on_click(cx.listener(move |v, _, _, cx| { if !start_disabled { v.set_fake(cx); } })))
+            .child(div().text_sm().text_color(rgb(MUTED)).child("앱이 시작한 엔진만 전환할 수 있어요. 외부 엔진은 해당 터미널이나 systemd로 관리하세요."))
+            .child(div().flex().justify_between().child("AI 사용량").child(button("refresh-usage",if self.usage_pending {"불러오는 중…"} else {"새로 고침"})
+                .on_click(cx.listener(|v, _, _, cx| v.refresh_usage(true,cx)))))
+            .when(!self.usage_pending && self.usage.is_empty(), |p|p.child(div().text_sm().text_color(rgb(MUTED)).child("표시할 사용량이 없어요.")))
+            .children(self.usage.iter().map(|q| {
+                let used = q.used.clamp(0.,100.);
+                let reset = q.resets_at.and_then(|ms| SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|now| ms.saturating_sub(now.as_millis() as u64) / 60_000));
+                div().flex().flex_col().gap_1().child(div().text_sm().child(format!("{} · {} · {used:.0}%",q.provider,q.label)))
+                    .when_some(q.account.as_ref(), |p, account| p.child(div().text_xs().text_color(rgb(MUTED)).child(account.clone())))
+                    .child(div().h(px(4.)).bg(rgb(BORDER)).child(div().h_full().w(gpui::relative(used/100.)).bg(rgb(ACCENT))))
+                    .when_some(reset,|p,mins|p.child(div().text_xs().text_color(rgb(MUTED)).child(format!("{mins}분 후 초기화"))))
+            }))
+    }
+
+    fn set_fake(&mut self, cx: &mut Context<Self>) {
+        if self.form_busy {
+            return;
+        }
+        self.form_busy = true;
+        let mode = !self.fake;
+        let setting = self.paths.config.with_file_name("gui-fake");
+        let engine = self.runtime.clone();
+        let socket = self.socket.clone();
+        let job = cx.background_spawn(async move { engine.set_fake(&setting, &socket, mode) });
+        cx.spawn(async move |v, cx| {
+            let result = job.await;
+            let _ = v.update(cx, |v, cx| {
+                v.form_busy = false;
+                match result {
+                    Ok(()) => v.fake = mode,
+                    Err(err) => v.error = Some(err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}

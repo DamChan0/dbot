@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Tauri can use a private X server. GPUI needs Vulkan presentation on the X session.
+# The default run isolates a fake daemon and uses software Vulkan on Xvfb.
 case ${1:-} in
     '') exec xvfb-run -a "$0" --private-display ;;
     --gpui) target=gpui ;;
-    --private-display) target=tauri ;;
+    --private-display) target=private ;;
     *) printf 'Usage: %s [--gpui]\n' "$0" >&2; exit 2 ;;
 esac
 bin=${DBOT_BIN:-$HOME/.local/bin}
@@ -14,6 +14,11 @@ if [[ $target == gpui ]]; then
 fi
 export PATH="$bin:$PATH" GDK_BACKEND=x11
 unset WAYLAND_DISPLAY
+if [[ $target == private && -z ${VK_DRIVER_FILES:-} && -z ${VK_ICD_FILENAMES:-} ]]; then
+    for icd in /usr/share/vulkan/icd.d/lvp_icd*.json; do
+        if [[ -r $icd ]]; then export VK_DRIVER_FILES=$icd; break; fi
+    done
+fi
 root=$(mktemp -d)
 pids=() ids=()
 cleanup() {
@@ -156,7 +161,7 @@ if [[ $target == gpui ]]; then
     printf 'GPUI X11 gate: keep the desktop idle during the focus samples.\n'
     [[ -n ${DISPLAY:-} ]] || { printf 'GPUI gate requires an X11 display.\n' >&2; exit 1; }
     xdpyinfo -queryExtensions | grep DRI3 >/dev/null || { printf 'GPUI gate requires X11 DRI3 for Vulkan presentation.\n' >&2; exit 1; }
-    launch_gui dbot-gpui 'Dbot GPUI'
+    launch_gui "$bin/dbot-gui" 'Dbot GPUI'
     sleep 60
     measure gpui-focused 30 "$gui" "$((window))" || failed=1
     measure gpui-unfocused 30 "$gui" "$((window))" || failed=1
@@ -177,8 +182,8 @@ done
 [[ -S $XDG_RUNTIME_DIR/dbot.sock ]] || { cat "$root/daemon.log" >&2; exit 1; }
 measure daemon-idle 10 "$daemon" || failed=1
 # Boot the GUI only after the daemon-only baseline.
-launch_gui dbot-gui Dbot
-# Window mapping precedes application and WebKit initialization.
+launch_gui "$bin/dbot-gui" 'Dbot GPUI'
+# Sample the fake workload separately from the live, hardware-backed GPUI gate.
 sleep 10
 measure gui-focused 10 "$gui" "$((window))" || failed=1
 measure gui-unfocused 10 "$gui" "$((window))" || failed=1

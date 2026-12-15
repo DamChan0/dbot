@@ -41,31 +41,31 @@ fi
 missing=()
 command -v cargo >/dev/null || missing+=(cargo)
 if $gui; then
-    for cmd in node npm pkg-config; do
-        command -v "$cmd" >/dev/null || missing+=("$cmd")
+    command -v pkg-config >/dev/null || missing+=(pkg-config)
+    for module in vulkan xkbcommon xkbcommon-x11 wayland-client x11 xcb; do
+        pkg-config --exists "$module" 2>/dev/null || missing+=("$module")
     done
-    pkg-config --exists webkit2gtk-4.1 2>/dev/null || missing+=(webkit2gtk-4.1)
 fi
 if ((${#missing[@]})); then
     printf 'Missing prerequisites: %s\n' "${missing[*]}" >&2
     cat >&2 <<'PACKAGES'
-sudo apt install cargo build-essential nodejs npm pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
-sudo dnf install cargo gcc nodejs npm pkgconf-pkg-config webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel
-sudo pacman -S --needed rust base-devel nodejs npm pkgconf webkit2gtk-4.1 libappindicator-gtk3 librsvg
+sudo apt install cargo build-essential pkg-config libvulkan-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxcb1-dev
+sudo dnf install cargo gcc pkgconf-pkg-config vulkan-loader-devel libxkbcommon-devel libxkbcommon-x11-devel wayland-devel libX11-devel libxcb-devel
+sudo pacman -S --needed rust base-devel pkgconf vulkan-headers vulkan-icd-loader libxkbcommon libxkbcommon-x11 wayland libx11 libxcb
 PACKAGES
     exit 1
 fi
 
 cd -- "$repo"
-cargo build --release
+cargo build --release --locked
 if $gui; then
-    (cd apps/dbot-gui && npm ci && npx tauri build --no-bundle)
+    cargo build --release --locked -p dbot-gpui
 fi
 install -d -- "$bin"
 install -m755 -- target/release/dbot target/release/dbotd "$bin/"
 if $gui; then
-    install -m755 -- apps/dbot-gui/src-tauri/target/release/dbot-gui "$bin/"
-    install -Dm644 -- apps/dbot-gui/src-tauri/icons/128x128.png "$icon"
+    install -m755 -- target/release/dbot-gui "$bin/"
+    install -Dm644 -- apps/dbot-gpui/dbot.png "$icon"
     install -d -- "$(dirname -- "$desktop")"
     cat > "$desktop" <<'DESKTOP'
 [Desktop Entry]

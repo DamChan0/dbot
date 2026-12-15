@@ -1,15 +1,19 @@
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::{net::UnixStream, process::CommandExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use dbot_core::{Event, MissionId, MissionKind, Phase, WsId};
-use dbotd::{paths::Paths, workspace::Workspace};
+use dbot_core::{BackendKind, MissionId, SessionId, TaskId, WsId};
+use dbotd::{
+    paths::Paths,
+    workspace::{Effort, LeadAgent, Workspace},
+};
 use gpui::SharedString;
 use notify::{RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::mission::{MissionEvent, MissionView};
 
 pub const HISTORY_LIMIT: usize = 200;
 
@@ -18,15 +22,7 @@ pub struct WorkspaceView {
     #[serde(flatten)]
     pub config: Workspace,
     pub busy: bool,
-}
-
-#[derive(Deserialize)]
-pub struct MissionView {
-    pub id: MissionId,
-    pub workspace: Option<WsId>,
-    pub kind: MissionKind,
-    pub title: SharedString,
-    pub phase: Phase,
+    pub queued: usize,
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -43,21 +39,32 @@ pub struct ChatMessage {
 pub struct Snapshot {
     pub workspaces: Vec<WorkspaceView>,
     pub missions: Vec<MissionView>,
+    pub backend: BackendKind,
 }
 
 #[derive(Deserialize)]
-pub struct MissionEvent {
-    pub mission: MissionId,
-    pub event: Event,
+pub struct Activity {
+    pub activity: SessionId,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "t")]
 pub enum Notice {
-    WorkspaceChanged { workspace: WorkspaceView },
-    WorkspaceDeleted { id: WsId },
-    LeadBusy { workspace: WsId, busy: bool },
-    Chat { workspace: WsId, msg: ChatMessage },
+    WorkspaceChanged {
+        workspace: WorkspaceView,
+    },
+    WorkspaceDeleted {
+        id: WsId,
+    },
+    LeadBusy {
+        workspace: WsId,
+        busy: bool,
+        queued: usize,
+    },
+    Chat {
+        workspace: WsId,
+        msg: ChatMessage,
+    },
 }
 
 #[derive(Deserialize)]
@@ -66,6 +73,7 @@ pub enum Frame {
     Snapshot(Snapshot),
     Mission(MissionEvent),
     Notice(Notice),
+    Activity(Activity),
 }
 
 #[derive(Serialize)]
@@ -83,6 +91,109 @@ enum Request<'a> {
     },
 }
 
+#[derive(Serialize)]
+pub struct WorkspaceSettings {
+    pub name: String,
+    pub notes: String,
+    pub context_files: Vec<PathBuf>,
+    pub lead_agent: LeadAgent,
+    pub effort: Effort,
+    pub model: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Operation {
+    WsCreate {
+        cwd: String,
+        branch: Option<String>,
+        #[serde(flatten)]
+        settings: WorkspaceSettings,
+    },
+    WsUpdate {
+        id: WsId,
+        #[serde(flatten)]
+        settings: WorkspaceSettings,
+    },
+    WsDelete {
+        id: WsId,
+    },
+    ChatStop {
+        workspace: WsId,
+    },
+    Approve {
+        mission: MissionId,
+    },
+    Reject {
+        mission: MissionId,
+        reason: String,
+    },
+    Cancel {
+        mission: MissionId,
+    },
+    Retry {
+        task: TaskId,
+    },
+    Answer {
+        task: TaskId,
+        text: SharedString,
+    },
+    Send {
+        task: TaskId,
+        text: SharedString,
+        files: Vec<PathBuf>,
+    },
+    Tail {
+        session: SessionId,
+    },
+    Open {
+        session: SessionId,
+    },
+    Usage {
+        refresh: bool,
+    },
+    Models {
+        refresh: bool,
+    },
+}
+
+#[derive(Deserialize)]
+pub struct Model {
+    pub selector: String,
+}
+
+#[derive(Deserialize)]
+pub struct Quota {
+    pub label: String,
+    pub provider: String,
+    pub account: Option<String>,
+    pub used: f32,
+    pub resets_at: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct Reply {
+    #[serde(flatten)]
+    response: Response,
+    pub workspace: Option<WorkspaceView>,
+    pub bytes: Option<String>,
+    #[serde(default)]
+    pub models: Vec<Model>,
+    #[serde(default)]
+    pub items: Vec<Quota>,
+}
+
+pub fn act(socket: &Path, op: Operation) -> Result<Reply, String> {
+    let timeout = if matches!(op, Operation::Usage { .. } | Operation::Models { .. }) {
+        Duration::from_secs(dbotd::usage::FETCH_TIMEOUT_SECS + 2)
+    } else {
+        Duration::from_secs(5)
+    };
+    let reply: Reply = request_timed(socket, op, timeout)?;
+    reply.response.check()?;
+    Ok(reply)
+}
+
 #[derive(Deserialize)]
 struct Response {
     ok: bool,
@@ -90,26 +201,36 @@ struct Response {
 }
 
 impl Response {
-    fn check(self) -> Result<(), String> {
+    fn check(&self) -> Result<(), String> {
         if self.ok {
             Ok(())
         } else {
-            Err(self.error.unwrap_or_else(|| "엔진 요청 실패".to_owned()))
+            Err(self
+                .error
+                .clone()
+                .unwrap_or_else(|| "엔진 요청 실패".to_owned()))
         }
     }
 }
 
-fn send(sock: &mut UnixStream, req: Request<'_>) -> io::Result<()> {
+fn send(sock: &mut UnixStream, req: impl Serialize) -> io::Result<()> {
     serde_json::to_writer(&mut *sock, &req)?;
     sock.write_all(b"\n")
 }
 
-fn request<T: DeserializeOwned>(socket: &Path, req: Request<'_>) -> Result<T, String> {
+fn request<T: DeserializeOwned>(socket: &Path, req: impl Serialize) -> Result<T, String> {
+    request_timed(socket, req, Duration::from_secs(5))
+}
+
+fn request_timed<T: DeserializeOwned>(
+    socket: &Path,
+    req: impl Serialize,
+    timeout: Duration,
+) -> Result<T, String> {
     let result = (|| -> io::Result<T> {
         let mut sock = UnixStream::connect(socket)?;
-        let timeout = Some(Duration::from_secs(5));
-        sock.set_read_timeout(timeout)?;
-        sock.set_write_timeout(timeout)?;
+        sock.set_read_timeout(Some(timeout))?;
+        sock.set_write_timeout(Some(Duration::from_secs(5)))?;
         send(&mut sock, req)?;
         let mut line = String::new();
         BufReader::new(sock).read_line(&mut line)?;
@@ -149,17 +270,26 @@ pub fn chat(socket: &Path, workspace: WsId, text: &str, files: &[&Path]) -> Resu
     reply.check()
 }
 
-pub fn subscribe(paths: Paths) -> async_channel::Receiver<Result<Frame, String>> {
+pub fn subscribe(
+    paths: Paths,
+    runtime: crate::runtime::Runtime,
+    fake: bool,
+) -> async_channel::Receiver<Result<Frame, String>> {
     let (frames, recv) = async_channel::bounded(32);
     std::thread::spawn(move || {
-        if let Err(err) = stream(&paths.socket, &frames) {
+        if let Err(err) = stream(&paths.socket, &frames, runtime, fake) {
             let _ = frames.send_blocking(Err(err.to_string()));
         }
     });
     recv
 }
 
-fn stream(socket: &Path, frames: &async_channel::Sender<Result<Frame, String>>) -> io::Result<()> {
+fn stream(
+    socket: &Path,
+    frames: &async_channel::Sender<Result<Frame, String>>,
+    runtime: crate::runtime::Runtime,
+    fake: bool,
+) -> io::Result<()> {
     let parent = socket.parent().ok_or(io::ErrorKind::InvalidInput)?;
     std::fs::create_dir_all(parent)?;
     let (wake, updates) = mpsc::sync_channel(1);
@@ -210,7 +340,11 @@ fn stream(socket: &Path, frames: &async_channel::Sender<Result<Frame, String>>) 
                     ) =>
             {
                 try_start = false;
-                start()?;
+                if let Err(error) = runtime.ensure(socket, fake)
+                    && frames.send_blocking(Err(error)).is_err()
+                {
+                    return Ok(());
+                }
             }
             Err(_) => {}
         }
@@ -218,27 +352,4 @@ fn stream(socket: &Path, frames: &async_channel::Sender<Result<Frame, String>>) 
             return Ok(());
         }
     }
-}
-
-fn start() -> io::Result<()> {
-    let adjacent = std::env::current_exe()?.with_file_name("dbot");
-    let installed = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|p| p.join(".local/bin/dbot"));
-    let dbot = std::iter::once(adjacent)
-        .chain(installed)
-        .find(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from("dbot"));
-    let mut child = Command::new(dbot)
-        .arg("daemon")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()?;
-    // Reap an engine that fails to start without tying its lifetime to this window.
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
 }
