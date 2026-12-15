@@ -24,6 +24,8 @@ The script puts `dbot`, `dbotd`, and the native GPUI `dbot-gui` in `~/.local/bin
 
 Run `./scripts/install.sh --uninstall` to remove the installed files and links. State, configuration, and data are retained unless you also pass `--purge`. Purging deletes Dbot's managed worktrees along with its state and settings. Use `--no-gui` for CLI only or `--no-service` when systemd is not available.
 
+Prebuilt Linux x86_64: download `Dbot-<version>-x86_64.AppImage` from [Releases](https://github.com/DamChan0/dbot/releases), `chmod +x` it and run it to open the desktop app. `./Dbot-….AppImage dbot <args>` runs the CLI and `… dbotd` runs the engine. The system needs `libvulkan1` and `libxkbcommon-x11-0`. To build the AppImage yourself, run `scripts/build-appimage.sh`; it needs `appimagetool` on `PATH` or `APPIMAGETOOL=/path`.
+
 ## Quick start
 
 ```sh
