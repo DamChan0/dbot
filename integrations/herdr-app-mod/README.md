@@ -1,6 +1,8 @@
 # Dbot panel for the Herdr app
 
-`dbot/` shows one row per mission with its title, phase, round and checklist progress. Open a mission to view its checklist, worker graph, or logs and errors. **Missions** returns to the list.
+`dbot/` has two tabs. **진행** lists active missions: title, phase, round and checklist progress, and for each unfinished mission an inline pipeline (Plan › Review › Recon › Impl × N › QA; one dot per task coloured by status, the running stage highlighted, each rework round on its own line). Opening a mission starts on its Graph tab; Todo and Log / Errors are one click away. **Missions** returns to the list.
+
+Finished missions (done, failed, cancelled) show a **×** that moves them to **기록**. Dbot also moves the oldest finished ones there once more than 5 are listed (`keep_finished`); running, blocked and plan-review missions are never moved. **기록** shows the newest 30 (`history_limit`) with final phase, finish time and todos; an entry opens read-only. Older entries are deleted with their files.
 
 - The panel subscribes to the Dbot engine. It never starts the engine just to watch it; use **Start engine** or **Reconnect** if disconnected.
 - The mission header offers **Approve plan**, **Reject**, **Retry**, **Cancel**, and **Answer** when applicable. Plan rejection accepts a reason; cancellation asks for confirmation.
@@ -13,7 +15,7 @@ dbot skill install
 herdr-app check "${HERDR_APP_HOME:-$HOME/.config/herdr-app}/mods/dbot"
 ```
 
-The first time herdr-app sees the folder, it docks the panel on the right of the layout you are viewing (`mod.json`: `place: right`, 340 px). The command palette also lists **Dbot missions**, which opens the panel as an overlay.
+The first time herdr-app sees the folder, it docks the panel on the right of the layout you are viewing (`mod.json`: `place: right`, 360 px). The command palette also lists **Dbot missions**, which opens the panel as an overlay.
 
 ## Uninstall
 

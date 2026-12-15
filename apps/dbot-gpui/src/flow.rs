@@ -1,7 +1,8 @@
 use std::io::Read;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use dbot_core::{BackendKind, MissionKind, Phase, Role, SessionId, TaskId, TaskStatus};
+use dbot_core::{BackendKind, MissionId, MissionKind, Phase, Role, SessionId, TaskId, TaskStatus};
 use gpui::{
     Context, Entity, ExternalPaths, Focusable, SharedString, Window, div, prelude::*, px, rgb,
 };
@@ -11,10 +12,19 @@ use tempfile::TempPath;
 use crate::{
     ACCENT, BORDER, CARD, Dbot, MUTED, SURFACE, button,
     engine::Operation,
-    mission::{MissionView, TaskView, status_label},
+    mission::{MissionView, TaskView, age_label, status_label},
     phase_label,
     session::{add_unique, basename, path_options},
 };
+
+/// Final phase label; a cancelled mission reads as 취소됨 instead of its 중단 phase.
+fn outcome(m: &MissionView) -> &'static str {
+    if m.cancelled {
+        "취소됨"
+    } else {
+        phase_label(m.phase)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -49,8 +59,20 @@ pub struct Worker {
 
 impl Dbot {
     pub fn task(&self, id: TaskId) -> Option<(&MissionView, &TaskView)> {
-        let m = self.missions.iter().find(|m| m.id == id.mission())?;
+        let m = self.mission(id.mission())?;
         Some((m, m.tasks.iter().find(|t| t.id == id)?))
+    }
+
+    /// Looks in the active list first, then in the archived history.
+    pub fn mission(&self, id: MissionId) -> Option<&MissionView> {
+        self.missions
+            .iter()
+            .chain(&self.history)
+            .find(|m| m.id == id)
+    }
+
+    pub fn is_archived(&self, id: MissionId) -> bool {
+        self.history.iter().any(|m| m.id == id)
     }
 
     pub fn show_worker(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
@@ -267,7 +289,8 @@ impl Dbot {
         t: &TaskView,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let running = t.status == TaskStatus::Running && self.connected;
+        let archived = self.is_archived(m.id);
+        let running = t.status == TaskStatus::Running && self.connected && !archived;
         div()
             .id("worker-panel")
             .track_focus(&w.focus)
@@ -322,7 +345,7 @@ impl Dbot {
                     })
                 },
             )
-            .when_some(t.ask.as_deref(), |p, q| {
+            .when_some(t.ask.as_deref().filter(|_| !archived), |p, q| {
                 p.child(
                     div()
                         .p_2()
@@ -461,11 +484,17 @@ impl Dbot {
     }
 
     pub fn flow(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.selected_mission.and_then(|id| {
-            self.missions
-                .iter()
-                .find(|m| m.id == id && m.workspace == self.selection)
-        });
+        let current = self
+            .selected_mission
+            .and_then(|id| self.mission(id).filter(|m| m.workspace == self.selection));
+        let visible = |m: &&MissionView| {
+            m.workspace == self.selection
+                && (self.selection.is_some() || m.kind == MissionKind::Solo)
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let history: Vec<_> = self.history.iter().filter(visible).collect();
         div()
             .flex()
             .flex_col()
@@ -483,22 +512,38 @@ impl Dbot {
             ))
             .child(
                 div()
+                    .flex()
+                    .gap_2()
+                    .children([("진행", false), ("기록", true)].map(|(label, show)| {
+                        button(label, label)
+                            .when(self.show_history == show, |b| b.text_color(rgb(ACCENT)))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                if v.show_history != show {
+                                    v.show_history = show;
+                                    v.selected_mission = None;
+                                    v.worker = None;
+                                    v.confirm_cancel = false;
+                                    v.rejecting = false;
+                                    cx.notify();
+                                }
+                            }))
+                    })),
+            )
+            .child(
+                div()
                     .id("missions")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(
-                        self.missions
-                            .iter()
-                            .rev()
-                            .filter(|m| {
-                                m.workspace == self.selection
-                                    && (self.selection.is_some() || m.kind == MissionKind::Solo)
-                            })
-                            .map(|m| {
-                                let id = m.id;
-                                button(
-                                    ("mission", id.0 as usize),
+                    .when(!self.show_history, |p| {
+                        p.children(self.missions.iter().rev().filter(visible).map(|m| {
+                            let id = m.id;
+                            div()
+                                .flex()
+                                .gap_2()
+                                .mb_2()
+                                .child(self.mission_row(
+                                    id,
                                     format!(
                                         "{} #{id} · {} · {}",
                                         if m.kind == MissionKind::Solo {
@@ -506,29 +551,81 @@ impl Dbot {
                                         } else {
                                             "미션"
                                         },
-                                        phase_label(m.phase),
+                                        outcome(m),
                                         m.title
                                     ),
-                                )
-                                .mb_2()
-                                .when(self.selected_mission == Some(id), |b| {
-                                    b.text_color(rgb(ACCENT))
-                                })
-                                .on_click(cx.listener(
-                                    move |v, _, _, cx| {
-                                        v.selected_mission = Some(id);
-                                        v.worker = None;
-                                        v.confirm_cancel = false;
-                                        cx.notify();
-                                    },
+                                    cx,
                                 ))
-                            }),
-                    )
-                    .when_some(current, |pane, m| pane.child(self.detail(m, cx))),
+                                .when(m.is_finished(), |row| {
+                                    row.child(
+                                        button(("remove-mission", id.0 as usize), "삭제").on_click(
+                                            cx.listener(move |v, _, _, cx| {
+                                                v.operation(
+                                                    Operation::Remove { missions: vec![id] },
+                                                    cx,
+                                                    |_, _, _| {},
+                                                )
+                                            }),
+                                        ),
+                                    )
+                                })
+                        }))
+                    })
+                    .when(self.show_history && history.is_empty(), |p| {
+                        p.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .child("기록이 없어요."),
+                        )
+                    })
+                    .when(self.show_history, |p| {
+                        p.children(history.iter().map(|m| {
+                            let done = m.todos.iter().filter(|t| t.done).count();
+                            let age = m.finished.map_or_else(
+                                || "-".to_owned(),
+                                |finished| age_label(now, finished),
+                            );
+                            div().mb_2().child(self.mission_row(
+                                m.id,
+                                format!(
+                                    "#{} · {}\n{} · {age} · {done}/{}",
+                                    m.id,
+                                    m.title,
+                                    outcome(m),
+                                    m.todos.len()
+                                ),
+                                cx,
+                            ))
+                        }))
+                    })
+                    .when_some(current, |pane, m| {
+                        pane.child(self.detail(m, self.is_archived(m.id), cx))
+                    }),
             )
     }
 
-    fn detail(&self, m: &MissionView, cx: &mut Context<Self>) -> impl IntoElement {
+    fn mission_row(
+        &self,
+        id: MissionId,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        button(("mission", id.0 as usize), label)
+            .flex_1()
+            .min_w_0()
+            .when(self.selected_mission == Some(id), |b| {
+                b.text_color(rgb(ACCENT))
+            })
+            .on_click(cx.listener(move |v, _, _, cx| {
+                v.selected_mission = Some(id);
+                v.worker = None;
+                v.confirm_cancel = false;
+                cx.notify();
+            }))
+    }
+
+    fn detail(&self, m: &MissionView, archived: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let id = m.id;
         let done = m
             .tasks
@@ -569,7 +666,7 @@ impl Dbot {
                     ),
                 )
             })
-            .when(m.phase == Phase::PlanReview, |d| {
+            .when(m.phase == Phase::PlanReview && !archived, |d| {
                 d.child(
                     div()
                         .flex()
@@ -635,7 +732,7 @@ impl Dbot {
                         ),
                 )
             })
-            .when(!m.phase.is_terminal(), |d| {
+            .when(!m.phase.is_terminal() && !archived, |d| {
                 d.child(
                     button(
                         "cancel",
@@ -664,7 +761,7 @@ impl Dbot {
                     .text_color(rgb(MUTED))
                     .child(format!("워커 그래프 · 라운드 {}", m.round)),
             )
-            .child(crate::graph::render(m, &self.graph_views, cx))
+            .child(crate::graph::render(m, archived, &self.graph_views, cx))
     }
 
     fn checklist(&self, m: &MissionView) -> impl IntoElement {

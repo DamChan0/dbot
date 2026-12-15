@@ -86,7 +86,7 @@ fn restore(paths: &Paths) -> Vec<Mission> {
     Store::replay(paths)
         .unwrap()
         .into_iter()
-        .map(|(id, events)| {
+        .map(|(id, events, _)| {
             let mut m = Mission::new(id, POLICY);
             for ev in &events {
                 m.apply_event(ev);

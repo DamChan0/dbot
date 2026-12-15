@@ -1,6 +1,6 @@
 {
   "place": "right",
-  "size": 340,
+  "size": 360,
   "title": "Dbot",
   "palette": [{ "title": "Dbot missions", "command": "mod.open", "args": { "name": "dbot" }, "words": "dbot missions workers" }]
 }

@@ -112,6 +112,11 @@ pub struct Mission {
     /// Consecutive plans without usable slices (empty or cyclic).
     #[serde(skip)]
     bad_plans: u8,
+    /// When the mission finished (unix ms); set by the engine, cleared if it runs again.
+    pub finished: Option<u64>,
+    /// Moved to history: read-only.
+    #[serde(skip)]
+    pub archived: bool,
 }
 
 impl Mission {
@@ -140,7 +145,14 @@ impl Mission {
             scratch: SmallVec::new(),
             rejection: None,
             bad_plans: 0,
+            finished: None,
+            archived: false,
         }
+    }
+
+    /// Done, failed or cancelled. A blocked mission is not finished: it can be retried.
+    pub fn is_finished(&self) -> bool {
+        self.cancelled || matches!(self.phase, Phase::Done | Phase::Failed)
     }
 
     pub fn task(&self, t: TaskId) -> Option<&TaskInfo> {
@@ -607,6 +619,10 @@ impl Mission {
                 }
             }
             Event::TodosChanged { .. } => {}
+            Event::Archived { finished, .. } => {
+                self.finished = Some(*finished);
+                self.archived = true;
+            }
         }
         self.update_todos(ev)
     }

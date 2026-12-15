@@ -161,10 +161,7 @@ impl Actor {
         if req.name.is_some() && !req.worktree {
             return Err("--name requires --worktree new".into());
         }
-        let id = MissionId(self.missions.last().map_or(0, |m| m.id.0 + 1));
-        if id.0 > MissionId::MAX {
-            return Err("mission id space exhausted".into());
-        }
+        let id = self.next_id()?;
         let mission_dir = self.paths.mission_dir(id);
         fs::create_dir_all(mission_dir.join("tasks")).map_err(|e| e.to_string())?;
         let inbox = mission_dir.join("inbox");
@@ -223,6 +220,7 @@ impl Actor {
                 files,
             })),
         };
+        self.claim_id(id);
         self.missions.push(Mission::new(id, self.policy));
         self.emit(id, event);
         if !todos.is_empty() {

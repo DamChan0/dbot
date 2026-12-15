@@ -54,7 +54,7 @@ For the next turn, repeat `--worker parser` with the new prompt and original `--
 - `dbot send TASK 'Inspect this screenshot' --file PATH` sends a regular file to a running task. Repeat `--file` for multiple files and use absolute paths. Use `dbot send lead TEXT --workspace w0` for the lead or `dbot send --broadcast MISSION TEXT` for a mission's running workers.
 - Inside a worker, `dbot ask 'Use tabs or spaces?'` blocks and prints the response. From outside, use `dbot answer TASK 'Use spaces'` with the task ID from status.
 - Inspect a mission's plan and get approval before `dbot approve MISSION`. Use `dbot reject MISSION 'Keep the regression test in scope'` when it needs changes.
-- Use `dbot retry TASK` to retry a failed, blocked, or stalled task. `dbot cancel ID` stops a mission or solo run. Prefer fixing the cause before retrying.
+- Use `dbot retry TASK` to retry a failed, blocked, or stalled task. `dbot cancel ID` stops a mission or solo run. `dbot remove ID…` moves finished missions to history (`dbot history`). Prefer fixing the cause before retrying.
 - `dbot watch` opens the live board, also available from `herdr plugin action invoke dbot.watch.status`. Use `dbot watch --mission ID` for one mission. Workers use Dbot-owned PTYs by default; select a task and press Enter for its recent output. With explicit `backend = "herdr"`, Enter attaches to the terminal; `hc read dbot-tTASK` reads its output.
 
 [CLI reference](references/cli-reference.md) · [Worker result, ask and inbox contract](references/result-contract.md)

@@ -54,7 +54,12 @@ impl Viewports {
     }
 }
 
-pub fn render(m: &MissionView, views: &Viewports, cx: &mut Context<Dbot>) -> impl IntoElement {
+pub fn render(
+    m: &MissionView,
+    archived: bool,
+    views: &Viewports,
+    cx: &mut Context<Dbot>,
+) -> impl IntoElement {
     let mut columns: Vec<Column<'_>> = Vec::new();
     for task in &m.tasks {
         let key = (task.round, phase(task));
@@ -195,12 +200,13 @@ pub fn render(m: &MissionView, views: &Viewports, cx: &mut Context<Dbot>) -> imp
                                                 }),
                                         )
                                         .when(
-                                            matches!(
-                                                t.status,
-                                                TaskStatus::Stalled
-                                                    | TaskStatus::Blocked
-                                                    | TaskStatus::Failed
-                                            ),
+                                            !archived
+                                                && matches!(
+                                                    t.status,
+                                                    TaskStatus::Stalled
+                                                        | TaskStatus::Blocked
+                                                        | TaskStatus::Failed
+                                                ),
                                             |p| {
                                                 p.child(
                                                     div()

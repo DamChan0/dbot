@@ -11,7 +11,7 @@ use std::io;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dbot_core::mission::{Effect, Input, Mission, Policy, TaskInfo};
 use dbot_core::{
@@ -163,6 +163,12 @@ async fn bind(sock: &Path) -> io::Result<UnixListener> {
     Ok(l)
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
 fn blocked(msg: String) -> WorkerResult {
     WorkerResult {
         status: ResultStatus::Blocked,
@@ -173,7 +179,10 @@ fn blocked(msg: String) -> WorkerResult {
 #[derive(Serialize)]
 struct Snapshot<'a> {
     backend: BackendKind,
-    missions: &'a [Mission],
+    /// Running, waiting and blocked missions plus the finished ones kept in the list.
+    missions: &'a [&'a Mission],
+    /// Finished missions moved out of the list, newest first.
+    history: &'a [&'a Mission],
     workspaces: &'a [WsState],
 }
 
@@ -255,6 +264,8 @@ struct Actor {
     policy: Policy,
     /// Sorted by id.
     missions: Vec<Mission>,
+    /// The id the next mission gets (see `Store::next_id`).
+    next_mission: u32,
     store: Store,
     backend: Backend,
     backend_tx: mpsc::Sender<BackendMsg>,
@@ -300,12 +311,17 @@ impl Actor {
         let mut backend = Backend::new(&cfg, &paths);
         let mut missions = Vec::new();
         let mut next_session = 0;
-        for (id, events) in Store::replay(&paths)? {
+        let mut next_mission = Store::next_id(&paths);
+        for (id, events, last_ts) in Store::replay(&paths)? {
+            next_mission = next_mission.max(id.0 + 1);
             let mut m = Mission::new(id, policy);
             for ev in &events {
                 m.apply_event(ev);
             }
             m.finish_replay();
+            if m.is_finished() && m.finished.is_none() {
+                m.finished = Some(last_ts);
+            }
             for t in &m.tasks {
                 if let Some(s) = t.session {
                     next_session = next_session.max(s.0 + 1);
@@ -315,6 +331,11 @@ impl Actor {
                 }
             }
             missions.push(m);
+        }
+        if next_mission != Store::next_id(&paths)
+            && let Err(e) = Store::set_next_id(&paths, next_mission)
+        {
+            eprintln!("dbotd: saving the next mission id: {e}");
         }
         let workspaces: Vec<WsState> = workspace::load_all(&paths)?
             .into_iter()
@@ -341,6 +362,7 @@ impl Actor {
             missions,
             backend_tx,
             next_session,
+            next_mission,
             running: Vec::new(),
             subs: Vec::new(),
             run_waiters: Vec::new(),
@@ -418,6 +440,8 @@ impl Actor {
                 .push_back((task.mission(), Input::TaskFinished(task, result)));
         }
         self.pump().await;
+        // Migration: state from before the limits existed is trimmed once, here.
+        self.trim();
     }
 
     /// Persists and broadcasts an event already applied to its mission.
@@ -426,6 +450,12 @@ impl Actor {
             eprintln!("dbotd: mission {m}: event log write failed: {e}");
         }
         self.note_mission(m, ev);
+        if let Some(i) = self.idx(m) {
+            let mi = &mut self.missions[i];
+            if !mi.archived {
+                mi.finished = mi.is_finished().then(|| mi.finished.unwrap_or_else(now_ms));
+            }
+        }
         if self.subs.is_empty() {
             return;
         }
@@ -558,6 +588,7 @@ impl Actor {
                 if self.missions[i].kind == MissionKind::Solo {
                     self.settle_run_waiters(m);
                 }
+                self.trim();
             }
         }
     }
@@ -1064,13 +1095,120 @@ impl Actor {
         }
     }
 
+    /// Finished missions moved out of the list, newest first.
+    fn history(&self) -> Vec<&Mission> {
+        let mut h: Vec<&Mission> = self.missions.iter().filter(|m| m.archived).collect();
+        h.sort_by_key(|m| std::cmp::Reverse((m.finished, m.id)));
+        h
+    }
+
     fn snapshot(&self) -> String {
+        let active: Vec<&Mission> = self.missions.iter().filter(|m| !m.archived).collect();
         serde_json::to_string(&Snapshot {
             backend: self.backend.kind(),
-            missions: &self.missions,
+            missions: &active,
+            history: &self.history(),
             workspaces: &self.workspaces,
         })
         .unwrap_or_else(ipc::error_line)
+    }
+
+    /// Errors for a mission that is in history: it is read-only.
+    fn live(&self, m: MissionId) -> Result<&Mission, String> {
+        let mi = self.mission(m)?;
+        if mi.archived {
+            return Err(format!("mission {m} is in history (read-only)"));
+        }
+        Ok(mi)
+    }
+
+    fn next_id(&self) -> Result<MissionId, String> {
+        if self.next_mission > MissionId::MAX {
+            return Err("mission id space exhausted".into());
+        }
+        Ok(MissionId(self.next_mission))
+    }
+
+    /// Called once the new mission's directory exists. The counter is on disk because the
+    /// newest mission may be deleted from history and its id must not come back.
+    fn claim_id(&mut self, id: MissionId) {
+        self.next_mission = id.0 + 1;
+        if let Err(e) = Store::set_next_id(&self.paths, self.next_mission) {
+            self.warn(format!("saving the next mission id: {e}"));
+        }
+    }
+
+    /// Keeps at most `keep_finished` finished missions in the list (the oldest go to
+    /// history) and `history_limit` in history (the oldest are deleted with their files).
+    fn trim(&mut self) {
+        let oldest_first = |archived: bool, missions: &[Mission]| {
+            let mut v: Vec<(Option<u64>, MissionId)> = missions
+                .iter()
+                .filter(|m| m.archived == archived && (archived || m.is_finished()))
+                .map(|m| (m.finished, m.id))
+                .collect();
+            v.sort_unstable();
+            v
+        };
+        let listed = oldest_first(false, &self.missions);
+        for &(_, id) in &listed[..listed.len().saturating_sub(self.cfg.keep_finished)] {
+            self.archive(id);
+        }
+        let kept = oldest_first(true, &self.missions);
+        for &(_, id) in &kept[..kept.len().saturating_sub(self.cfg.history_limit)] {
+            self.purge(id);
+        }
+    }
+
+    fn archive(&mut self, id: MissionId) {
+        let Some(i) = self.idx(id) else { return };
+        let finished = self.missions[i].finished.unwrap_or_else(now_ms);
+        self.emit(
+            id,
+            Event::Archived {
+                mission: id,
+                finished,
+            },
+        );
+        self.store.close(id);
+    }
+
+    /// Deletes a history entry: its state directory holds the event log, prompts, results
+    /// and worker logs.
+    fn purge(&mut self, id: MissionId) {
+        let Some(i) = self.idx(id) else { return };
+        self.missions.remove(i);
+        self.store.close(id);
+        if let Err(e) = fs::remove_dir_all(self.paths.mission_dir(id)) {
+            eprintln!("dbotd: deleting mission {id}: {e}");
+        }
+        self.broadcast(
+            json!({ "t": "MissionDeleted", "id": id })
+                .to_string()
+                .into(),
+        );
+    }
+
+    /// `dbot remove`: all of `ids` must be finished and still in the list.
+    fn remove(&mut self, ids: &[MissionId]) -> Result<String, String> {
+        for &id in ids {
+            let m = self.live(id)?;
+            if !m.is_finished() {
+                return Err(format!(
+                    "mission {id} is {}: only done, failed or cancelled missions can be removed",
+                    if m.phase.is_terminal() {
+                        "blocked"
+                    } else {
+                        "running"
+                    }
+                ));
+            }
+        }
+        for &id in ids {
+            self.archive(id);
+        }
+        self.trim();
+        Ok(json!({ "ok": true, "removed": ids }).to_string())
     }
 
     async fn call(&mut self, call: Call) {
@@ -1130,10 +1268,7 @@ impl Actor {
                         return Err("cwd is required (or a workspace to take it from)".into());
                     }
                 };
-                let id = MissionId(self.missions.last().map_or(0, |m| m.id.0 + 1));
-                if id.0 > MissionId::MAX {
-                    return Err("mission id space exhausted".into());
-                }
+                let id = self.next_id()?;
                 // portable-pty silently runs a worker in $HOME when its cwd is not a
                 // directory, and workers run with approvals off.
                 let dir = Path::new(&*cwd);
@@ -1144,6 +1279,7 @@ impl Actor {
                 }
                 fs::create_dir_all(self.paths.mission_dir(id).join("tasks"))
                     .map_err(|e| e.to_string())?;
+                self.claim_id(id);
                 self.missions.push(Mission::new(id, self.policy));
                 self.emit(
                     id,
@@ -1210,9 +1346,12 @@ impl Actor {
                 unreachable!("answered in call()")
             }
             Req::Snapshot | Req::Subscribe => Ok(self.snapshot()),
+            Req::Remove { missions } => self.remove(&missions),
+            Req::History => Ok(json!({ "ok": true, "history": self.history() }).to_string()),
             Req::Todo { mission, edit } => {
                 let list = &self.mission(mission)?.todos;
                 if let Some(edit) = edit {
+                    self.live(mission)?;
                     let index = list
                         .iter()
                         .position(|t| t.id == edit.id)
@@ -1244,7 +1383,7 @@ impl Actor {
             }
             Req::Retry { task } => {
                 let t = self.task(task)?;
-                let mi = self.mission(task.mission())?;
+                let mi = self.live(task.mission())?;
                 mi.check_retry(task)
                     .map_err(|e| format!("cannot retry task {task}: {e}"))?;
                 // A still-running attempt is stopped; its late result is then ignored.
@@ -1259,7 +1398,7 @@ impl Actor {
                 Ok(json!({ "ok": true, "warnings": self.warnings }).to_string())
             }
             Req::Cancel { mission } => {
-                let mi = self.mission(mission)?;
+                let mi = self.live(mission)?;
                 if mi.cancelled {
                     return Err(format!("mission {mission} is already cancelled"));
                 }
@@ -2186,5 +2325,132 @@ mod tests {
             assert!(actor.run_waiters.is_empty());
             assert_eq!(actor.missions[0].phase, Phase::Impl);
         });
+    }
+
+    /// Writes a mission log as the engine would: created, then in `phase`, at `ts`.
+    fn seed(paths: &Paths, id: u32, ts: u64, phase: Phase) {
+        let m = MissionId(id);
+        let dir = paths.mission_dir(m);
+        fs::create_dir_all(dir.join("tasks/0")).unwrap();
+        fs::write(dir.join("tasks/0/tail.txt"), "worker log").unwrap();
+        let mut log = String::new();
+        for ev in [
+            Event::MissionCreated {
+                id: m,
+                title: format!("mission {id}").into(),
+                cwd: "/tmp".into(),
+                workspace: None,
+                kind: MissionKind::Full,
+                solo: None,
+            },
+            Event::PhaseEntered {
+                mission: m,
+                phase,
+                round: 0,
+            },
+        ] {
+            let json = serde_json::to_string(&ev).unwrap();
+            log.push_str(&format!("{{\"ts\":{ts},{}\n", &json[1..]));
+        }
+        fs::write(dir.join("events.jsonl"), log).unwrap();
+    }
+
+    fn ids(missions: Vec<&Mission>) -> Vec<u32> {
+        missions.into_iter().map(|m| m.id.0).collect()
+    }
+
+    fn listed(actor: &Actor) -> Vec<u32> {
+        ids(actor.missions.iter().filter(|m| !m.archived).collect())
+    }
+
+    #[tokio::test]
+    async fn remove_is_rejected_unless_the_mission_finished() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::under(root.path());
+        seed(&paths, 0, 100, Phase::Impl);
+        seed(&paths, 1, 200, Phase::Blocked);
+        seed(&paths, 2, 300, Phase::Done);
+        let mut actor = test_actor(paths);
+        for id in [0, 1] {
+            let req = Req::Remove {
+                missions: vec![MissionId(2), MissionId(id)],
+            };
+            let err = actor.handle(req).await.unwrap_err();
+            assert!(err.contains(&format!("mission {id} is")), "{err}");
+        }
+        // Rejected as a whole: the finished mission was not touched either.
+        assert_eq!(listed(&actor), [0, 1, 2]);
+        let req = Req::Remove {
+            missions: vec![MissionId(2)],
+        };
+        actor.handle(req).await.unwrap();
+        assert_eq!(listed(&actor), [0, 1]);
+        assert_eq!(ids(actor.history()), [2]);
+        // Read-only once in history, and not removable twice.
+        let req = Req::Remove {
+            missions: vec![MissionId(2)],
+        };
+        assert!(actor.handle(req).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn sixth_finished_mission_archives_the_oldest_finished_one() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::under(root.path());
+        // Mission 3 finished first although it has not the lowest id; 6 and 7 never
+        // finished and must stay whatever their age.
+        for (id, ts) in [(0, 500), (1, 600), (2, 700), (3, 100), (4, 800), (5, 900)] {
+            seed(&paths, id, ts, Phase::Done);
+        }
+        seed(&paths, 6, 1, Phase::Impl);
+        seed(&paths, 7, 2, Phase::Blocked);
+        let mut actor = test_actor(paths);
+        actor.trim();
+        assert_eq!(listed(&actor), [0, 1, 2, 4, 5, 6, 7]);
+        assert_eq!(ids(actor.history()), [3]);
+        // The state is persisted: a restart sees the same split.
+        let again = test_actor(actor.paths.clone());
+        assert_eq!(listed(&again), [0, 1, 2, 4, 5, 6, 7]);
+        assert_eq!(ids(again.history()), [3]);
+    }
+
+    #[tokio::test]
+    async fn history_over_the_limit_deletes_the_oldest_with_its_files() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::under(root.path());
+        // Migration of 36 finished missions: 5 stay listed, 30 fill the history, and the
+        // oldest of all (it has the highest id) is deleted.
+        for id in 0..35 {
+            seed(&paths, id, 1000 + u64::from(id), Phase::Done);
+        }
+        seed(&paths, 35, 1, Phase::Done);
+        let mut actor = test_actor(paths.clone());
+        actor.recover().await;
+        assert_eq!(listed(&actor), [30, 31, 32, 33, 34]);
+        assert_eq!(ids(actor.history()), (0..30).rev().collect::<Vec<_>>());
+        assert!(!paths.mission_dir(MissionId(35)).exists());
+        assert!(
+            paths
+                .mission_dir(MissionId(29))
+                .join("tasks/0/tail.txt")
+                .exists()
+        );
+
+        // A 31st history entry deletes the oldest one: files and all.
+        let req = Req::Remove {
+            missions: vec![MissionId(34)],
+        };
+        actor.handle(req).await.unwrap();
+        assert_eq!(
+            ids(actor.history()),
+            [34].into_iter().chain((1..30).rev()).collect::<Vec<_>>()
+        );
+        assert!(!paths.mission_dir(MissionId(0)).exists());
+        assert!(paths.mission_dir(MissionId(1)).exists());
+
+        // Ids are never reused: 35 was deleted, yet it is the next one after a restart.
+        drop(actor);
+        let again = test_actor(paths);
+        assert_eq!(again.next_id().unwrap(), MissionId(36));
     }
 }

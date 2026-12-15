@@ -62,7 +62,9 @@ fn next(paths: &Paths, after: Option<u64>) -> io::Result<Option<(u64, String)>> 
             Err(e) => return Err(e),
             Ok(()) => {}
         }
-        if serde_json::from_str::<Value>(&line).is_ok_and(|v| v.get("event").is_some()) {
+        if serde_json::from_str::<Value>(&line)
+            .is_ok_and(|v| v.get("event").is_some() || v["t"] == "MissionDeleted")
+        {
             // Subscribe again to take an up-to-date snapshot. Do not wait on that
             // subscription, even when the event ended up not affecting the snapshot.
             return next(paths, None);

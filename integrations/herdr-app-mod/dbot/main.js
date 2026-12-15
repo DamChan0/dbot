@@ -7,7 +7,14 @@ const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)|\r/g;
 const TABS = ["Todo", "Graph", "Log / Errors"];
 const firstLine = (s) => (s ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
 const live = (m) => !m.cancelled && m.phase !== "done";
+const finished = (m) => m.cancelled || m.phase === "done" || m.phase === "failed";
 const progress = (m) => `${(m.todos ?? []).filter((t) => t.done).length}/${m.todos?.length ?? 0}`;
+const pad = (n) => String(n).padStart(2, "0");
+const finishedAt = (ms) => {
+  if (!ms) return "";
+  const d = new Date(ms);
+  return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
 const statusColor = (t, s) => ({ running: t.working, done: t.done, failed: t.blocked, blocked: t.blocked, stalled: t.blocked, rejected: t.blocked, plan_review: t.accent }[s] ?? t.dim);
 
 const W = 94, H = 42, X = 110, Y = 76, ROOT = 314;
@@ -15,18 +22,18 @@ const LABEL = { planner: "Plan", recon: "Recon", impl: "Impl", qa_verify: "Tests
 const QA = ["qa_verify", "qa_review", "qa_ui"];
 const empty = (label) => ({ label, status: "queued" });
 
-function graph(m, t, color, inspect) {
+function pipeline(m) {
   const tasks = m.tasks ?? [];
   const node = (task, label) => ({ task, label, status: task.status });
   const role = (r) => tasks.filter((task) => task.role === r).map((task) => node(task, LABEL[r]));
-  const stage = (name, nodes = [], rework = false) => ({ name, nodes: nodes.length ? nodes : [empty(name)], rework });
+  const stage = (name, nodes = [], rework = false, short = name) => ({ name, short, nodes: nodes.length ? nodes : [empty(name)], rework });
   const rows = [];
   if (m.kind !== "solo") {
     const plans = role("planner");
-    rows.push(stage("PLAN", plans.map((p, i) => i === plans.length - 1 || p.status !== "done" ? p : { ...p, status: "rejected" })));
+    rows.push(stage("PLAN", plans.map((p, i) => i === plans.length - 1 || p.status !== "done" ? p : { ...p, status: "rejected" }), false, "Plan"));
     const progress = m.phase === "plan_review" ? "running" : tasks.some((t) => t.role === "recon") ? "done" : "queued";
-    rows.push(stage("PLAN REVIEW", [{ label: "Plan review", status: progress }]));
-    rows.push(stage("RECON", role("recon")));
+    rows.push(stage("PLAN REVIEW", [{ label: "Plan review", status: progress }], false, "Review"));
+    rows.push(stage("RECON", role("recon"), false, "Recon"));
   }
   for (let round = 0; round <= m.round; round++) {
     const impl = tasks.filter((task) => task.role === "impl" && task.round === round);
@@ -37,7 +44,7 @@ function graph(m, t, color, inspect) {
         if (!impl.some((task) => task.slice === index)) implNodes.push(empty(slice.name));
       });
     }
-    rows.push(stage(`IMPLEMENTATION  /  R${round}`, implNodes, round > 0));
+    rows.push(stage(`IMPLEMENTATION  /  R${round}`, implNodes, round > 0, "Impl"));
     if (m.kind !== "solo" || qa.length) {
       const qaNodes = qa.map((task) => node(task, LABEL[task.role]));
       for (const role of QA) {
@@ -45,9 +52,43 @@ function graph(m, t, color, inspect) {
           qaNodes.push(empty(LABEL[role]));
         }
       }
-      rows.push(stage(`QUALITY  /  R${round}`, qaNodes));
+      rows.push(stage(`QUALITY  /  R${round}`, qaNodes, false, "QA"));
     }
   }
+  return rows;
+}
+
+// Sidebar-width pipeline: Plan > Review > Recon > Impl x N > QA, one dot per task; each rework round is its own line.
+const aggregate = (t, nodes) => {
+  const has = (...s) => nodes.some((n) => s.includes(n.status));
+  return has("running") ? t.working : has("failed", "blocked", "stalled") ? t.blocked : has("plan_review") ? t.accent : nodes.every((n) => n.status === "done") ? t.done : t.border;
+};
+
+function compactGraph(m, t) {
+  const lines = [];
+  for (const row of pipeline(m)) {
+    if (!lines.length || row.rework) lines.push({ round: row.rework ? Number(row.name.split("R").at(-1)) : 0, stages: [] });
+    lines.at(-1).stages.push(row);
+  }
+  const chip = (row) => {
+    const running = row.nodes.some((n) => n.status === "running");
+    const color = aggregate(t, row.nodes);
+    return v_flex().flex_none().items_center().gap(3).px(5).py(3).rounded(5).border_1().border_color(color)
+      .bg(running ? t.raised : t.surface)
+      .child(div().text_size(9).text_color(running ? t.working : t.dim).child(row.short))
+      .child(h_flex().gap(3).children(row.nodes.map((n) => div().size(8).rounded(4).bg(n.status === "queued" ? t.border : statusColor(t, n.status))
+        .when(n.status === "running", (d) => d.border_1().border_color(t.foreground)))));
+  };
+  return v_flex().gap(4).children(lines.map(({ round, stages }) => h_flex().gap(3).items_center().flex_wrap()
+    .when(round > 0, (d) => d.child(div().flex_none().text_size(9).text_color(t.blocked).child(`R${round} ↻`)))
+    .children(stages.flatMap((row, i) => [
+      ...(i ? [div().flex_none().text_size(10).text_color(t.dim).child("›")] : []),
+      chip(row),
+    ]))));
+}
+
+function graph(m, t, color, inspect) {
+  const rows = pipeline(m);
 
   const width = Math.max(ROOT, Math.max(...rows.map((r) => r.nodes.length)) * X);
   const height = rows.length * Y;
@@ -97,7 +138,8 @@ export default class Dbot extends View {
     this.data = null;
     this.down = null;
     this.selected = null;
-    this.tab = TABS[0];
+    this.tab = TABS[1];
+    this.view = "active";
     this.open = null;
     this.tail = null;
     this.edit = null;
@@ -201,21 +243,25 @@ export default class Dbot extends View {
 
   select(cx, id) {
     this.selected = id;
-    this.tab = TABS[0];
+    this.tab = TABS[1];
     this.open = this.tail = null;
     this.clearEdit();
     cx.notify();
   }
 
-  missionRow(t, m) {
-    return h_flex().id(`mission-${m.id}`).p(8).gap(8).items_center().rounded(6).cursor_pointer()
+  missionRow(t, m, archived = false) {
+    const done = finished(m);
+    return v_flex().id(`mission-${m.id}`).p(8).gap(6).rounded(6).cursor_pointer()
       .border_1().border_color(t.border).bg(t.surface).hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => this.select(cx, m.id))
-      .child(div().flex_none().text_color(t.dim).child(`#${m.id}`))
-      .child(div().flex_1().min_w(0).font_medium().truncate().child(firstLine(m.title)))
-      .child(this.badge(t, m))
-      .child(div().flex_none().text_color(t.accent).child(progress(m)))
-      .child(div().flex_none().text_color(t.dim).child("›"));
+      .child(h_flex().gap(8).items_center()
+        .child(div().flex_none().text_color(t.dim).child(`#${m.id}`))
+        .child(div().flex_1().min_w(0).font_medium().truncate().child(firstLine(m.title)))
+        .child(this.badge(t, m))
+        .child(div().flex_none().text_color(t.accent).child(progress(m)))
+        .when(archived, (d) => d.child(div().flex_none().text_size(10).text_color(t.dim).child(finishedAt(m.finished))))
+        .when(done && !archived, (d) => d.child(this.button(t, `remove-${m.id}`, "×", (cx) => this.act(cx, "remove", m.id), t.dim))))
+      .when(!done && !archived, (d) => d.child(compactGraph(m, t)));
   }
 
   actions(t, m) {
@@ -287,17 +333,17 @@ export default class Dbot extends View {
     }));
   }
 
-  detail(t, m) {
+  detail(t, m, archived = false) {
     const content = this.tab === TABS[1] ? graph(m, t, statusColor, (cx, task) => this.showTask(cx, m, task)) :
       this.tab === TABS[2] ? this.log(t, m) : this.checklist(t, m);
     return v_flex().id("mission-detail").flex_1().min_h(0).overflow_y_scrollbar().p(8).gap(9)
       .child(h_flex().gap(6).items_center()
         .child(this.button(t, "back", "‹ Missions", (cx) => this.select(cx, null)))
-        .child(div().flex_1().text_color(t.dim).child(`MISSION #${m.id}`))
+        .child(div().flex_1().text_color(t.dim).child(archived ? `HISTORY #${m.id}` : `MISSION #${m.id}`))
         .child(this.badge(t, m)))
       .child(div().text_size(16).font_semibold().child(firstLine(m.title)))
-      .child(this.actions(t, m))
-      .when(Boolean(this.edit), (d) => d.child(this.editor(t, m)))
+      .when(!archived, (d) => d.child(this.actions(t, m)))
+      .when(Boolean(this.edit) && !archived, (d) => d.child(this.editor(t, m)))
       .child(h_flex().gap(5).items_center().border_b(1).border_color(t.border).pb(7)
         .children(TABS.map((tab) => this.button(t, `tab-${tab}`, tab, (cx) => { this.tab = tab; cx.notify(); }, this.tab === tab ? t.accent : t.muted)))
         .child(div().flex_1().text_right().text_color(t.dim).child(progress(m))))
@@ -306,8 +352,12 @@ export default class Dbot extends View {
 
   render() {
     const t = theme();
-    const missions = [...(this.data?.missions ?? [])].sort((a, b) => live(b) - live(a) || b.id - a.id);
-    const selected = missions.find((m) => m.id === this.selected);
+    const active = [...(this.data?.missions ?? [])].sort((a, b) => live(b) - live(a) || b.id - a.id);
+    const history = this.data?.history ?? [];
+    const open = active.find((m) => m.id === this.selected);
+    const archived = open ? null : history.find((m) => m.id === this.selected);
+    const shown = this.view === "history" ? history : active;
+    const tab = (view, label, count) => this.button(t, `view-${view}`, `${label} ${count}`, (cx) => { this.view = view; cx.notify(); }, this.view === view ? t.accent : t.muted);
     return v_flex().id("root").size_full().bg(t.chrome).text_color(t.foreground).text_size(12)
       .child(h_flex().h(34).px(10).gap(7).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().font_semibold().child("Dbot"))
@@ -318,9 +368,11 @@ export default class Dbot extends View {
         .child(h_flex().gap(6)
           .child(this.button(t, "connect", "Reconnect", (cx) => this.subscribe(cx)))
           .child(this.button(t, "start", "Start engine", (cx) => this.act(cx, "status"))))))
-      .child(selected ? this.detail(t, selected) : v_flex().id("missions").flex_1().min_h(0).p(8).gap(6).overflow_y_scrollbar()
-        .child(div().text_color(t.dim).text_size(10).child(`${missions.length} MISSIONS`))
-        .children(missions.map((m) => this.missionRow(t, m)))
-        .when(!missions.length, (d) => d.child(div().text_color(t.muted).child(this.data ? "Start a mission with dbot mission create." : this.down ? "Engine disconnected." : "Connecting…"))));
+      .child(open || archived ? this.detail(t, open ?? archived, !open) : v_flex().id("missions").flex_1().min_h(0).p(8).gap(6).overflow_y_scrollbar()
+        .child(h_flex().gap(5).items_center()
+          .child(tab("active", "진행", active.length))
+          .child(tab("history", "기록", history.length)))
+        .children(shown.map((m) => this.missionRow(t, m, this.view === "history")))
+        .when(!shown.length, (d) => d.child(div().text_color(t.muted).child(this.view === "history" ? (this.data ? "기록이 없어요." : "Connecting…") : this.data ? "Start a mission with dbot mission create." : this.down ? "Engine disconnected." : "Connecting…"))));
   }
 }

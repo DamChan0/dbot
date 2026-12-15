@@ -21,6 +21,8 @@ pub struct MissionView {
     pub tasks: Vec<TaskView>,
     #[serde(default)]
     pub todos: Vec<Todo>,
+    #[serde(default)]
+    pub finished: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -46,7 +48,12 @@ pub struct MissionEvent {
     pub ui_change: Option<bool>,
 }
 
-pub fn apply(missions: &mut Vec<MissionView>, update: MissionEvent) -> bool {
+/// `missions` is the active list; `Archived` moves a mission to the front of `history`.
+pub fn apply(
+    missions: &mut Vec<MissionView>,
+    history: &mut Vec<MissionView>,
+    update: MissionEvent,
+) -> bool {
     let MissionEvent {
         mission,
         event,
@@ -79,7 +86,18 @@ pub fn apply(missions: &mut Vec<MissionView>, update: MissionEvent) -> bool {
             slices: Vec::new(),
             ui_change: false,
             tasks: Vec::new(),
+            finished: None,
         });
+        return true;
+    }
+    if let Event::Archived { finished, .. } = event {
+        let Some(i) = missions.iter().position(|m| m.id == mission) else {
+            return false;
+        };
+        let mut m = missions.remove(i);
+        m.finished = Some(finished);
+        history.insert(0, m);
+        history.truncate(crate::engine::MISSION_HISTORY_LIMIT);
         return true;
     }
     let Some(m) = missions.iter_mut().find(|m| m.id == mission) else {
@@ -195,6 +213,11 @@ impl MissionView {
             None => role.to_owned(),
         }
     }
+
+    /// Done, failed or cancelled; a blocked mission is not finished since it can be retried.
+    pub fn is_finished(&self) -> bool {
+        self.cancelled || matches!(self.phase, Phase::Done | Phase::Failed)
+    }
 }
 
 pub fn status_label(status: TaskStatus) -> &'static str {
@@ -206,6 +229,24 @@ pub fn status_label(status: TaskStatus) -> &'static str {
         TaskStatus::Blocked => "막힘",
         TaskStatus::Stalled => "멈춤",
         TaskStatus::Retried => "재시도됨",
+    }
+}
+
+/// Drops a permanently deleted mission from the history list.
+pub fn delete(history: &mut Vec<MissionView>, id: MissionId) -> bool {
+    let before = history.len();
+    history.retain(|m| m.id != id);
+    history.len() != before
+}
+
+/// Relative age such as `3분 전`.
+pub fn age_label(now_ms: u64, then_ms: u64) -> String {
+    let secs = now_ms.saturating_sub(then_ms) / 1000;
+    match secs {
+        0..60 => "방금 전".to_owned(),
+        60..3600 => format!("{}분 전", secs / 60),
+        3600..86400 => format!("{}시간 전", secs / 3600),
+        _ => format!("{}일 전", secs / 86400),
     }
 }
 
@@ -250,6 +291,7 @@ mod tests {
         ] {
             assert!(apply(
                 &mut view,
+                &mut Vec::new(),
                 MissionEvent {
                     mission,
                     event,
@@ -264,6 +306,7 @@ mod tests {
         let event = serde_json::from_str(r#"{"t":"TaskFinished","task":131072,"result":{"status":"done","summary":"late answer"}}"#).unwrap();
         assert!(apply(
             &mut view,
+            &mut Vec::new(),
             MissionEvent {
                 mission,
                 event,
@@ -278,5 +321,89 @@ mod tests {
             worker.result.as_ref().unwrap().summary.as_ref(),
             "late answer"
         );
+    }
+
+    fn event(mission: u32, event: Event) -> MissionEvent {
+        MissionEvent {
+            mission: MissionId(mission),
+            event,
+            slices: None,
+            ui_change: None,
+        }
+    }
+
+    fn create(missions: &mut Vec<MissionView>, history: &mut Vec<MissionView>, id: u32) {
+        let created = Event::MissionCreated {
+            id: MissionId(id),
+            title: "m".into(),
+            cwd: "/tmp".into(),
+            workspace: None,
+            kind: MissionKind::Solo,
+            solo: None,
+        };
+        assert!(apply(missions, history, event(id, created)));
+    }
+
+    #[test]
+    fn archived_moves_mission_to_front_of_limited_history() {
+        let (mut missions, mut history) = (Vec::new(), Vec::new());
+        for id in 0..=crate::engine::MISSION_HISTORY_LIMIT as u32 + 1 {
+            create(&mut missions, &mut history, id);
+        }
+        for id in 0..=crate::engine::MISSION_HISTORY_LIMIT as u32 {
+            let archived = Event::Archived {
+                mission: MissionId(id),
+                finished: 1000 + u64::from(id),
+            };
+            assert!(apply(&mut missions, &mut history, event(id, archived)));
+        }
+        assert_eq!(missions.len(), 1);
+        assert_eq!(
+            missions[0].id.0,
+            crate::engine::MISSION_HISTORY_LIMIT as u32 + 1
+        );
+        assert_eq!(history.len(), crate::engine::MISSION_HISTORY_LIMIT);
+        assert_eq!(history[0].id.0, crate::engine::MISSION_HISTORY_LIMIT as u32);
+        assert_eq!(
+            history[0].finished,
+            Some(1000 + crate::engine::MISSION_HISTORY_LIMIT as u64)
+        );
+        assert_eq!(history.last().unwrap().id, MissionId(1));
+        let again = Event::Archived {
+            mission: MissionId(0),
+            finished: 5,
+        };
+        assert!(!apply(&mut missions, &mut history, event(0, again)));
+    }
+
+    #[test]
+    fn mission_deleted_drops_history_entry() {
+        let (mut missions, mut history) = (Vec::new(), Vec::new());
+        for id in 0..2 {
+            create(&mut missions, &mut history, id);
+            let archived = Event::Archived {
+                mission: MissionId(id),
+                finished: 1,
+            };
+            assert!(apply(&mut missions, &mut history, event(id, archived)));
+        }
+        let crate::engine::Notice::MissionDeleted { id } =
+            serde_json::from_str(r#"{"t":"MissionDeleted","id":0}"#).unwrap()
+        else {
+            panic!("not a MissionDeleted notice");
+        };
+        assert!(delete(&mut history, id));
+        assert!(!delete(&mut history, id));
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id, MissionId(1));
+    }
+
+    #[test]
+    fn age_labels() {
+        assert_eq!(age_label(10_000, 9_000), "방금 전");
+        assert_eq!(age_label(0, 5_000), "방금 전");
+        assert_eq!(age_label(180_000, 0), "3분 전");
+        assert_eq!(age_label(2 * 3_600_000 + 5, 0), "2시간 전");
+        assert_eq!(age_label(5 * 86_400_000, 0), "5일 전");
     }
 }

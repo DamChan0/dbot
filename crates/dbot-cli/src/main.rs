@@ -58,6 +58,16 @@ enum Cmd {
         #[command(subcommand)]
         cmd: MissionCmd,
     },
+    /// Move finished (done, failed, cancelled) missions to history.
+    Remove {
+        #[arg(required = true)]
+        missions: Vec<u16>,
+    },
+    /// List the missions in history (newest first).
+    History {
+        #[arg(long)]
+        json: bool,
+    },
     /// Show missions and their tasks.
     Status {
         #[arg(long)]
@@ -330,6 +340,20 @@ fn main() -> ExitCode {
             req
         }
         Cmd::Cancel { mission } => json!({"op": "cancel", "mission": mission}),
+        Cmd::Remove { missions } => json!({"op": "remove", "missions": missions}),
+        Cmd::History { json } => {
+            return match call(&paths, &json!({"op": "history"})) {
+                Ok(v) if json => {
+                    println!("{}", v["history"]);
+                    ExitCode::SUCCESS
+                }
+                Ok(v) => {
+                    print_history(&v["history"]);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            };
+        }
         Cmd::Tail { session } => {
             return match call(&paths, &json!({"op": "tail", "session": session})) {
                 Ok(v) => {
@@ -583,6 +607,46 @@ fn todo_progress(m: &Value) -> (usize, usize) {
         todos.iter().filter(|t| t["done"] == true).count(),
         todos.len(),
     )
+}
+
+fn print_history(history: &Value) {
+    let missions = history.as_array().map_or(&[][..], Vec::as_slice);
+    if missions.is_empty() {
+        println!("no missions in history");
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    for m in missions {
+        let (done, total) = todo_progress(m);
+        let phase = if m["cancelled"] == true {
+            "cancelled"
+        } else {
+            m["phase"].as_str().unwrap_or("")
+        };
+        let age = m["finished"]
+            .as_u64()
+            .map_or_else(String::new, |ms| ago(now.saturating_sub(ms / 1000)));
+        println!(
+            "#{} {}  [{phase}]  {done}/{total} todos  {age}",
+            m["id"],
+            m["title"]
+                .as_str()
+                .unwrap_or("")
+                .lines()
+                .next()
+                .unwrap_or("")
+        );
+    }
+}
+
+fn ago(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s ago"),
+        60..3600 => format!("{}m ago", secs / 60),
+        3600..86400 => format!("{}h ago", secs / 3600),
+        _ => format!("{}d ago", secs / 86400),
+    }
 }
 
 fn print_status(v: &Value, paths: &Paths) {

@@ -103,6 +103,8 @@ dbot mission create 'Fix the parser and verify the regression' --cwd "$PWD"
 dbot-gui
 ```
 
+`dbot remove <mission>…` moves finished missions (done, failed, cancelled) to history; `dbot history [--json]` lists them. Beyond `keep_finished` finished missions the oldest move there automatically.
+
 [Agent skill](skill/SKILL.md) · [Desktop guide](docs/gui.md) · [Worked examples](docs/examples.md)
 
 **Trust boundary:** workers run with tool approvals disabled. Instructions not to push, SSH, or deploy are not sandbox controls. Use a trusted folder or worktree and review the diff.
@@ -159,6 +161,8 @@ All keys are optional in `$XDG_CONFIG_HOME/dbot/config.toml` (default `~/.config
 | `backend` | `"pty"` | Dbot-owned PTYs. Opt in to `"herdr"` or `"orca"` explicitly; `"auto"` is no longer accepted. |
 | `max_workers` | `4` | Concurrent solo runs daemon-wide; slice limit per mission. |
 | `max_rounds` | `3` | QA rework rounds before blocking. |
+| `keep_finished` | `5` | Finished missions kept in the active list; older ones move to history (`dbot remove` moves one at once). |
+| `history_limit` | `30` | History entries kept (`dbot history`); older ones are deleted with their `missions/<id>` directory. Ids are never reused. |
 | `task_timeout_min` | `45` | Task timeout in minutes. |
 | `timeout_action` | `"mark"` | Mark stalled, or set `"kill"` to stop and block. |
 | `idle_nudge_min` | `10` | Silence before a mission-worker reminder, then stall after another interval (`0` disables). |

@@ -71,6 +71,10 @@ pub struct Config {
     pub backend: BackendChoice,
     pub max_workers: u8,
     pub max_rounds: u8,
+    /// Finished missions kept in the active list; the oldest beyond this go to history.
+    pub keep_finished: usize,
+    /// Missions kept in history; the oldest beyond this are deleted with their files.
+    pub history_limit: usize,
     /// Absolute cap on a task's run time (see `timeout_action`).
     pub task_timeout_min: u32,
     pub timeout_action: TimeoutAction,
@@ -105,6 +109,8 @@ impl Default for Config {
             backend: BackendChoice::Pty,
             max_workers: 4,
             max_rounds: 3,
+            keep_finished: 5,
+            history_limit: 30,
             task_timeout_min: 45,
             timeout_action: TimeoutAction::Mark,
             idle_nudge_min: 10,

@@ -57,8 +57,9 @@ impl Store {
         self.open.retain(|(id, _)| *id != m);
     }
 
-    /// All missions' events, sorted by id. Unparseable lines (a torn last write) are skipped.
-    pub fn replay(paths: &Paths) -> io::Result<Vec<(MissionId, Vec<Event>)>> {
+    /// All missions' events plus the unix-ms time of each log's last event, sorted by id.
+    /// Unparseable lines (a torn last write) are skipped.
+    pub fn replay(paths: &Paths) -> io::Result<Vec<(MissionId, Vec<Event>, u64)>> {
         let dir = match fs::read_dir(paths.missions()) {
             Ok(d) => d,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -76,19 +77,47 @@ impl Store {
             };
             let mut r = BufReader::new(f);
             let mut events = Vec::new();
+            let mut last = 0;
             loop {
                 line.clear();
                 if r.read_line(&mut line)? == 0 {
                     break;
                 }
                 match serde_json::from_str(line.trim_end()) {
-                    Ok(ev) => events.push(ev),
+                    Ok(ev) => {
+                        events.push(ev);
+                        last = line_ts(&line).unwrap_or(last);
+                    }
                     Err(e) => eprintln!("dbotd: mission {id}: skipping bad event line: {e}"),
                 }
             }
-            out.push((MissionId(id), events));
+            out.push((MissionId(id), events, last));
         }
-        out.sort_by_key(|(id, _)| *id);
+        out.sort_by_key(|(id, ..)| *id);
         Ok(out)
     }
+
+    /// The id the next mission gets: ids are never reused, even after the newest
+    /// mission's directory was deleted.
+    pub fn next_id(paths: &Paths) -> u32 {
+        fs::read_to_string(paths.state.join("next_mission"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    pub fn set_next_id(paths: &Paths, next: u32) -> io::Result<()> {
+        fs::create_dir_all(&paths.state)?;
+        let tmp = paths.state.join("next_mission.tmp");
+        fs::write(&tmp, next.to_string())?;
+        fs::rename(tmp, paths.state.join("next_mission"))
+    }
+}
+
+/// The `"ts"` every line starts with (see `append`).
+fn line_ts(line: &str) -> Option<u64> {
+    let rest = line.strip_prefix("{\"ts\":")?;
+    rest[..rest.find(|c: char| !c.is_ascii_digit())?]
+        .parse()
+        .ok()
 }

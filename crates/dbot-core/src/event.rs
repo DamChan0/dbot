@@ -81,6 +81,12 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<Box<str>>,
     },
+    /// The finished mission moved to history (`dbot remove`, or the engine's limit on
+    /// finished missions). `finished` is when it finished, unix ms.
+    Archived {
+        mission: MissionId,
+        finished: u64,
+    },
 }
 
 #[cfg(test)]

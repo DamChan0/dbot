@@ -120,6 +120,12 @@ pub enum Req {
         refresh: bool,
     },
     Snapshot,
+    /// Moves finished missions (done, failed, cancelled) to history.
+    Remove {
+        missions: Vec<MissionId>,
+    },
+    /// The missions in history, newest first.
+    History,
     Todo {
         mission: MissionId,
         edit: Option<TodoEdit>,

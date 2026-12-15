@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::mission::{MissionEvent, MissionView};
 
 pub const HISTORY_LIMIT: usize = 200;
+/// Archived finished missions kept in the 기록 list, newest first.
+pub const MISSION_HISTORY_LIMIT: usize = 30;
 
 #[derive(Deserialize)]
 pub struct WorkspaceView {
@@ -40,6 +42,8 @@ pub struct Snapshot {
     pub workspaces: Vec<WorkspaceView>,
     pub missions: Vec<MissionView>,
     pub backend: BackendKind,
+    #[serde(default)]
+    pub history: Vec<MissionView>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +68,9 @@ pub enum Notice {
     Chat {
         workspace: WsId,
         msg: ChatMessage,
+    },
+    MissionDeleted {
+        id: MissionId,
     },
 }
 
@@ -130,6 +137,9 @@ pub enum Operation {
     },
     Cancel {
         mission: MissionId,
+    },
+    Remove {
+        missions: Vec<MissionId>,
     },
     Retry {
         task: TaskId,

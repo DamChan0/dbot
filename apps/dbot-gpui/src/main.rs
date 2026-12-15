@@ -61,6 +61,8 @@ struct Dbot {
     worker: Option<flow::Worker>,
     files: Vec<PathBuf>,
     missions: Vec<MissionView>,
+    history: Vec<MissionView>,
+    show_history: bool,
     selection: Option<WsId>,
     chat: Vec<ChatMessage>,
     history_request: u64,
@@ -198,6 +200,8 @@ impl Dbot {
             files: Vec::new(),
             workspaces: Vec::new(),
             missions: Vec::new(),
+            history: Vec::new(),
+            show_history: false,
             selection: None,
             chat: Vec::new(),
             history_request: 0,
@@ -216,6 +220,7 @@ impl Dbot {
             Ok(Frame::Snapshot(snapshot)) => {
                 self.workspaces = snapshot.workspaces;
                 self.missions = snapshot.missions;
+                self.history = snapshot.history;
                 self.backend = Some(snapshot.backend);
                 self.connected = true;
                 self.error = None;
@@ -232,7 +237,7 @@ impl Dbot {
             Ok(Frame::Mission(envelope)) => {
                 let id = envelope.mission;
                 let created = matches!(&envelope.event, dbot_core::Event::MissionCreated { .. });
-                if !mission::apply(&mut self.missions, envelope) {
+                if !mission::apply(&mut self.missions, &mut self.history, envelope) {
                     return;
                 }
                 if created
@@ -242,10 +247,12 @@ impl Dbot {
                             && (self.selection.is_some()
                                 || self.standalone && m.kind == dbot_core::MissionKind::Solo)
                     })
+                    && !self.show_history
                     && self.selected_mission.is_none_or(|id| {
-                        self.missions
+                        !self
+                            .missions
                             .iter()
-                            .any(|m| m.id == id && m.phase.is_terminal())
+                            .any(|m| m.id == id && !m.phase.is_terminal())
                     })
                 {
                     self.selected_mission = Some(id);
@@ -292,6 +299,15 @@ impl Dbot {
                 trim_history(&mut self.chat);
                 if stick {
                     self.scroll.scroll_to_bottom();
+                }
+            }
+            Ok(Frame::Notice(Notice::MissionDeleted { id })) => {
+                mission::delete(&mut self.history, id);
+                if self.selected_mission == Some(id) {
+                    self.selected_mission = None;
+                }
+                if self.worker.as_ref().is_some_and(|w| w.task.mission() == id) {
+                    self.worker = None;
                 }
             }
             Ok(Frame::Notice(Notice::Chat { .. })) => return,
