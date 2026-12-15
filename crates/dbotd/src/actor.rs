@@ -34,6 +34,7 @@ use crate::lead::{self, Done, Outcome};
 use crate::models;
 use crate::paths::Paths;
 use crate::prompt::{self, PromptCtx};
+use crate::sessions::{self, Session, Sessions};
 use crate::solo;
 use crate::store::Store;
 use crate::usage;
@@ -177,6 +178,14 @@ fn blocked(msg: String) -> WorkerResult {
 }
 
 #[derive(Serialize)]
+struct SessionView<'a> {
+    #[serde(flatten)]
+    session: &'a Session,
+    /// Unfinished missions and runs that came from this session.
+    runs: usize,
+}
+
+#[derive(Serialize)]
 struct Snapshot<'a> {
     backend: BackendKind,
     /// Running, waiting and blocked missions plus the finished ones kept in the list.
@@ -184,6 +193,8 @@ struct Snapshot<'a> {
     /// Finished missions moved out of the list, newest first.
     history: &'a [&'a Mission],
     workspaces: &'a [WsState],
+    /// Agent sessions in dbot mode, still alive.
+    sessions: &'a [SessionView<'a>],
 }
 
 #[derive(Serialize)]
@@ -274,6 +285,8 @@ struct Actor {
     running: Vec<Run>,
     subs: Vec<mpsc::Sender<Rc<str>>>,
     run_waiters: Vec<solo_actor::Waiter>,
+    /// Agent sessions in dbot mode (`dbot session attach`).
+    sessions: Sessions,
     /// Last activity broadcast per `SessionId`.
     activity: Vec<Option<Instant>>,
     inputs: VecDeque<(MissionId, Input)>,
@@ -366,6 +379,7 @@ impl Actor {
             running: Vec::new(),
             subs: Vec::new(),
             run_waiters: Vec::new(),
+            sessions: Sessions::default(),
             activity: Vec::new(),
             inputs: VecDeque::new(),
             effects: Vec::new(),
@@ -1109,8 +1123,38 @@ impl Actor {
             missions: &active,
             history: &self.history(),
             workspaces: &self.workspaces,
+            sessions: &self.session_views(),
         })
         .unwrap_or_else(ipc::error_line)
+    }
+
+    /// Active (unfinished, not archived) missions and runs started from this session.
+    fn session_runs(&self, id: &str) -> usize {
+        self.missions
+            .iter()
+            .filter(|m| {
+                !m.archived
+                    && !m.cancelled
+                    && !m.phase.is_terminal()
+                    && m.origin.as_deref() == Some(id)
+            })
+            .count()
+    }
+
+    fn session_views(&self) -> Vec<SessionView<'_>> {
+        self.sessions
+            .active(now_ms(), sessions::pid_alive)
+            .map(|session| SessionView {
+                session,
+                runs: self.session_runs(&session.id),
+            })
+            .collect()
+    }
+
+    /// Tells subscribers the set of sessions changed.
+    fn sessions_changed(&mut self) {
+        let line = json!({ "t": "Sessions", "sessions": self.session_views() }).to_string();
+        self.broadcast(line.into());
     }
 
     /// Errors for a mission that is in history: it is read-only.
@@ -1247,6 +1291,7 @@ impl Actor {
                 cwd,
                 isolate,
                 workspace,
+                origin,
             } => {
                 if isolate {
                     return Err("isolate is not supported yet".into());
@@ -1290,6 +1335,7 @@ impl Actor {
                         workspace,
                         kind: MissionKind::Full,
                         solo: None,
+                        origin: origin.filter(|o| sessions::valid_id(o)),
                     },
                 );
                 // A mission the lead creates during its turn is attached to its reply.
@@ -1346,6 +1392,36 @@ impl Actor {
                 unreachable!("answered in call()")
             }
             Req::Snapshot | Req::Subscribe => Ok(self.snapshot()),
+            Req::SessionAttach {
+                harness,
+                id,
+                cwd,
+                title,
+                pid,
+            } => {
+                let now = now_ms();
+                let session = Session {
+                    harness,
+                    id: id.clone(),
+                    cwd,
+                    title,
+                    pid,
+                    since: now,
+                    seen: now,
+                };
+                if self.sessions.attach(session, now, sessions::pid_alive)? {
+                    self.sessions_changed();
+                }
+                Ok(json!({ "ok": true, "runs": self.session_runs(&id) }).to_string())
+            }
+            Req::SessionDetach { id } => {
+                let now = now_ms();
+                let pruned = self.sessions.prune(now, sessions::pid_alive);
+                if self.sessions.detach(&id) || pruned {
+                    self.sessions_changed();
+                }
+                Ok(ok())
+            }
             Req::Remove { missions } => self.remove(&missions),
             Req::History => Ok(json!({ "ok": true, "history": self.history() }).to_string()),
             Req::Todo { mission, edit } => {
@@ -2342,6 +2418,7 @@ mod tests {
                 workspace: None,
                 kind: MissionKind::Full,
                 solo: None,
+                origin: None,
             },
             Event::PhaseEntered {
                 mission: m,
@@ -2391,6 +2468,64 @@ mod tests {
             missions: vec![MissionId(2)],
         };
         assert!(actor.handle(req).await.is_err());
+    }
+
+    fn attach(id: &str, pid: u32) -> Req {
+        Req::SessionAttach {
+            harness: "omp".into(),
+            id: id.into(),
+            cwd: "/tmp".into(),
+            title: None,
+            pid: Some(pid),
+        }
+    }
+
+    fn sessions_of(actor: &Actor) -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(&actor.snapshot()).unwrap()["sessions"].clone()
+    }
+
+    #[tokio::test]
+    async fn sessions_attach_detach_expire_and_count_runs_of_their_missions() {
+        let root = tempfile::tempdir().unwrap();
+        let mut actor = test_actor(Paths::under(root.path()));
+        let me = std::process::id();
+        // A reaped child's pid is gone.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let gone = child.id();
+        child.wait().unwrap();
+
+        let value = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let reply = actor.handle(attach("omp-1", me)).await.unwrap();
+        assert_eq!(value(&reply)["runs"], 0);
+        let again = actor.handle(attach("omp-1", me)).await.unwrap();
+        assert!(again.contains("\"ok\":true"));
+        assert_eq!(sessions_of(&actor).as_array().unwrap().len(), 1);
+
+        let create = |origin: Option<&str>| Req::Create {
+            title: "t".into(),
+            cwd: Some(root.path().to_str().unwrap().into()),
+            isolate: false,
+            workspace: None,
+            origin: origin.map(Into::into),
+        };
+        actor.handle(create(Some("omp-1"))).await.unwrap();
+        actor.handle(create(None)).await.unwrap();
+        let reply = actor.handle(attach("omp-1", me)).await.unwrap();
+        assert_eq!(value(&reply)["runs"], 1);
+        let snap: serde_json::Value = serde_json::from_str(&actor.snapshot()).unwrap();
+        assert_eq!(snap["sessions"][0]["runs"], 1);
+        assert_eq!(snap["missions"][0]["origin"], "omp-1");
+        assert!(snap["missions"][1]["origin"].is_null());
+
+        // Dead process: dropped without any poll, on the next read.
+        actor.handle(attach("omp-dead", gone)).await.ok();
+        assert_eq!(sessions_of(&actor).as_array().unwrap().len(), 1);
+
+        actor
+            .handle(Req::SessionDetach { id: "omp-1".into() })
+            .await
+            .unwrap();
+        assert!(sessions_of(&actor).as_array().unwrap().is_empty());
     }
 
     #[tokio::test]

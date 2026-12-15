@@ -78,10 +78,10 @@ To install only the bundled skill from the AppImage, open **에이전트 스킬*
 | Agent | Install target | Invoke |
 |---|---|---|
 | Shared (OMP, Codex, Pi, and other shared-skill readers) | `~/.agents/skills/dbot` | Use the agent's skill picker |
-| Claude Code | `~/.claude/skills/dbot`, `~/.claude/commands/dbot.md` | `/dbot <task>` |
-| OMP | Shared skill; `~/.omp/agent/commands/dbot.md` and existing profile agent directories (`PI_CONFIG_DIR` supported) | `/dbot <task>` or `/skill:dbot` |
+| Claude Code | `~/.claude/skills/dbot`, `~/.claude/commands/dbot.md`, `~/.claude/commands/dbot-mode.md` | `/dbot <task>`, `/dbot-mode on\|off\|status` |
+| OMP | Shared skill; `~/.omp/agent/commands/dbot.md`, `commands/dbot-mode.md`, `extensions/dbot-mode.ts` and the same in existing profile agent directories (`PI_CONFIG_DIR` supported) | `/dbot <task>`, `/dbot-mode on\|off\|status` or `/skill:dbot` |
 | Codex | `~/.codex/skills/dbot` (`CODEX_HOME` supported) | Select `$dbot` |
-| Pi | `$PI_CODING_AGENT_DIR/skills/dbot` (default `~/.pi/agent/skills/dbot`) | `/skill:dbot` |
+| Pi | `$PI_CODING_AGENT_DIR/skills/dbot` (default `~/.pi/agent/skills/dbot`), `extensions/dbot-mode.js` | `/skill:dbot`, `/dbot-mode on\|off\|status` |
 | Gemini CLI | `~/.gemini/skills/dbot` | Ask Gemini to use `dbot`; discover it with `/skills list` |
 | Cursor | `~/.cursor/skills/dbot` | Select `dbot` in the Agent skill picker |
 
@@ -92,6 +92,10 @@ If the skill storage directory itself contains unmanaged files, move it to a bac
 Skill install also links the Herdr `dbot.watch` plugin and, when its `mods` directory exists, the herdr-app `dbot` mod. Bundled files live in `$XDG_DATA_HOME/dbot/integrations`. The plugin opens the live board with `herdr plugin action invoke dbot.watch.status`; the app adds a mission panel. `dbot skill status` reports each separately. Missing Herdr installations are skipped; foreign plugins or mods are left alone without `--force`.
 
 When developing the skill, rebuild `dbot` and run `target/release/dbot skill install` to refresh the installed copy. `dbot skill status` groups the versioned skill links and commands by agent. `dbot skill uninstall` removes only the managed entries and payloads.
+
+### Dbot mode
+
+`/dbot-mode on` (or `/dbot <task>`) marks an agent session as Dbot-routed, the way team-building marks a manager session. In OMP and Pi the installed extension keeps the state per session in `$XDG_STATE_HOME/dbot/sessions/<id>.json`, shows a `dbot mode` badge, tells the model each turn to delegate through `dbot`, and blocks `task`, `agent()` and workpool (shell, read and edit stay available). If team-building mode is also on, both badges show and the model asks you which router to use. The extension runs `dbot session attach|detach`, so the engine lists the session (harness, id, folder, active runs) in `dbot status`, `dbot watch`, the herdr app sidebar and the desktop app; a session whose process is gone, or that had no turn for three hours, is dropped on the next read. Missions and runs started from it carry its id (`DBOT_ORIGIN_SESSION`) as their origin. In Claude Code the command is prompt-only and blocks nothing. Dbot mode is independent of team-building and never touches its files.
 
 ## Quick start
 

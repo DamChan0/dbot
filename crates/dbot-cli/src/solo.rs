@@ -99,7 +99,7 @@ impl Run {
                 "model": self.model, "difficulty": self.difficulty, "worker": self.worker,
                 "worktree": self.worktree.is_some(), "name": self.name, "after": self.after,
                 "qa": self.qa, "files": files,
-                "spec": spec.is_some(),
+                "spec": spec.is_some(), "origin": super::session::origin(),
             }),
         )?;
         value["mission"]

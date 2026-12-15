@@ -5,10 +5,13 @@ use std::io::{self, BufRead, Write};
 use super::Selection;
 
 pub(super) const HARNESSES: [(&str, &str); 7] = [
-    ("claude", "Claude Code (skill + /dbot)"),
-    ("omp", "OMP (skill + /dbot per profile)"),
+    ("claude", "Claude Code (skill + /dbot, /dbot-mode)"),
+    (
+        "omp",
+        "OMP (skill + /dbot, /dbot-mode + dbot-mode extension per profile)",
+    ),
     ("codex", "Codex"),
-    ("pi", "Pi"),
+    ("pi", "Pi (skill + dbot-mode extension)"),
     ("gemini", "Gemini CLI"),
     ("cursor", "Cursor"),
     ("agents", "Shared ~/.agents/skills"),

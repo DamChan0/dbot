@@ -261,6 +261,7 @@ export default class Dbot extends View {
         .child(div().flex_none().text_color(t.accent).child(progress(m)))
         .when(archived, (d) => d.child(div().flex_none().text_size(10).text_color(t.dim).child(finishedAt(m.finished))))
         .when(done && !archived, (d) => d.child(this.button(t, `remove-${m.id}`, "×", (cx) => this.act(cx, "remove", m.id), t.dim))))
+      .when(Boolean(m.origin), (d) => d.child(div().text_size(10).text_color(t.dim).truncate().child(`from ${(this.data?.sessions ?? []).find((s) => s.id === m.origin)?.harness ?? "session"}:${m.origin.slice(0, 8)}`)))
       .when(!done && !archived, (d) => d.child(compactGraph(m, t)));
   }
 
@@ -363,6 +364,8 @@ export default class Dbot extends View {
         .child(div().flex_1().font_semibold().child("Dbot"))
         .child(div().text_color(t.dim).child(this.data?.backend ?? ""))
         .child(div().size(7).rounded(4).bg(this.down ? t.blocked : this.data ? t.done : t.dim)))
+      .when((this.data?.sessions ?? []).length > 0, (d) => d.child(v_flex().px(10).py(5).gap(2).border_b(1).border_color(t.border).text_size(11).text_color(t.muted)
+        .children(this.data.sessions.map((s) => div().truncate().child(`dbot mode · ${s.harness} ${s.id.slice(0, 8)} · ${s.runs} active run${s.runs === 1 ? "" : "s"} · ${s.cwd}`)))))
       .when(Boolean(this.down), (d) => d.child(v_flex().p(8).gap(6).text_color(t.blocked)
         .child(div().child(this.down))
         .child(h_flex().gap(6)

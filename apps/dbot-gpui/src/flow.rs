@@ -510,6 +510,30 @@ impl Dbot {
                     cx.notify();
                 })),
             ))
+            .when(!self.sessions.is_empty(), |p| {
+                p.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .children(self.sessions.iter().map(|s| {
+                            let runs = self
+                                .missions
+                                .iter()
+                                .filter(|m| {
+                                    m.origin.as_deref() == Some(&*s.id)
+                                        && !m.cancelled
+                                        && !m.phase.is_terminal()
+                                })
+                                .count();
+                            div().child(format!(
+                                "dbot 모드 · {} {} · 진행 {runs}건 · {}",
+                                s.harness,
+                                s.id.get(..8).unwrap_or(&s.id),
+                                s.cwd
+                            ))
+                        })),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -545,14 +569,15 @@ impl Dbot {
                                 .child(self.mission_row(
                                     id,
                                     format!(
-                                        "{} #{id} · {} · {}",
+                                        "{} #{id} · {} · {}{}",
                                         if m.kind == MissionKind::Solo {
                                             "단독 실행"
                                         } else {
                                             "미션"
                                         },
                                         outcome(m),
-                                        m.title
+                                        m.title,
+                                        self.origin_label(m)
                                     ),
                                     cx,
                                 ))
@@ -603,6 +628,19 @@ impl Dbot {
                         pane.child(self.detail(m, self.is_archived(m.id), cx))
                     }),
             )
+    }
+
+    /// ` · from omp:01a27901` for a mission started from a dbot-mode session.
+    fn origin_label(&self, m: &MissionView) -> String {
+        let Some(id) = m.origin.as_deref() else {
+            return String::new();
+        };
+        let harness = self
+            .sessions
+            .iter()
+            .find(|s| &*s.id == id)
+            .map_or("session", |s| &*s.harness);
+        format!(" · {harness}:{}에서 시작", id.get(..8).unwrap_or(id))
     }
 
     fn mission_row(

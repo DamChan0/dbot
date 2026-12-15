@@ -1,6 +1,7 @@
 //! `dbot`: thin synchronous client for dbotd (plus `dbot daemon` to run it).
 
 mod panel;
+mod session;
 mod skill;
 mod solo;
 mod watch;
@@ -151,6 +152,11 @@ enum Cmd {
     },
     /// Manage the bundled agent skill.
     Skill(skill::Skill),
+    /// Register agent sessions that are in dbot mode (used by `/dbot-mode`).
+    Session {
+        #[command(subcommand)]
+        cmd: session::Session,
+    },
 }
 
 #[derive(Subcommand)]
@@ -207,6 +213,7 @@ fn main() -> ExitCode {
     let paths = Paths::from_env();
     let req = match Cli::parse().cmd {
         Cmd::Skill(skill) => return skill.run(&paths.data, &paths.config),
+        Cmd::Session { cmd } => return cmd.run(&paths),
         Cmd::Run(run) => return run.execute(&paths),
         Cmd::Wait { ids, json, .. } => return solo::wait(&paths, &ids, json, false),
         Cmd::Workers { json } => return solo::workers(&paths, json),
@@ -251,7 +258,8 @@ fn main() -> ExitCode {
                     Err(e) => return fail(format_args!("bad --cwd: {e}")),
                 },
             };
-            json!({"op": "create", "title": title, "cwd": cwd, "workspace": workspace})
+            json!({"op": "create", "title": title, "cwd": cwd, "workspace": workspace,
+                "origin": session::origin()})
         }
         Cmd::Ws { cmd } => return ws(&paths, cmd),
         Cmd::Watch { mission, interval } => {
@@ -506,6 +514,8 @@ fn connect(paths: &Paths) -> Result<UnixStream, String> {
         .open(&log)
         .map_err(|e| e.to_string())?;
     let mut child = Command::new(exe)
+        // The daemon outlives the session that happened to start it.
+        .env_remove("DBOT_ORIGIN_SESSION")
         .arg("daemon")
         .current_dir("/")
         .stdin(Stdio::null())
@@ -655,13 +665,14 @@ fn print_status(v: &Value, paths: &Paths) {
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
     println!("backend: {}", s(&v["backend"]));
     print_workspaces(v);
+    session::print(v);
     if missions.is_empty() {
         println!("no missions");
     }
     for m in missions {
         let (done, total) = todo_progress(m);
         println!(
-            "#{} {}  [{} round {}{}]  {done}/{total} todos  {}{}",
+            "#{} {}  [{} round {}{}]  {done}/{total} todos  {}{}{}",
             m["id"],
             s(&m["title"]),
             s(&m["phase"]),
@@ -675,6 +686,9 @@ fn print_status(v: &Value, paths: &Paths) {
             m["workspace"]
                 .as_str()
                 .map_or(String::new(), |w| format!("  ({w})")),
+            Some(session::origin_label(v, m))
+                .filter(|l| !l.is_empty())
+                .map_or(String::new(), |l| format!("  from {l}")),
         );
         if s(&m["phase"]) == "plan_review" {
             for (i, sl) in m["slices"].as_array().unwrap_or(&empty).iter().enumerate() {

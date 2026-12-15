@@ -20,6 +20,9 @@ pub enum Event {
         kind: MissionKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         solo: Option<Box<Solo>>,
+        /// The agent session (`DBOT_ORIGIN_SESSION`) that started this mission or run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<Box<str>>,
     },
     PhaseEntered {
         mission: MissionId,
@@ -126,6 +129,7 @@ mod tests {
                 workspace: Some(crate::WsId(2)),
                 kind: MissionKind::Full,
                 solo: None,
+                origin: Some("omp-1".into()),
             },
             Event::MissionCreated {
                 id: m,
@@ -141,6 +145,7 @@ mod tests {
                     qa: false,
                     files: Vec::new(),
                 })),
+                origin: None,
             },
             Event::PhaseEntered {
                 mission: m,
@@ -218,6 +223,7 @@ mod tests {
                 workspace: None,
                 kind: MissionKind::Full,
                 solo: None,
+                origin: None,
                 ..
             }
         ));

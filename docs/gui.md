@@ -36,6 +36,8 @@ Select a worker node to inspect its output, prompt, and result. A worker hosted 
 
 ![Standalone run waiting on a worker question](img/solo-run.png)
 
+When an OMP, Pi or Claude Code session is in dbot mode (`/dbot-mode on` or `/dbot <task>`), a **dbot 모드** line above the mission list names its harness, short id, active runs and folder. Missions and runs it starts show where they came from. Sessions drop off when the agent process exits, after `/dbot-mode off`, or after three hours without a turn.
+
 ## Attachments and usage
 
 In chat or a running worker's inbox, use **파일 첨부**, paste a clipboard image, or drag in files. Check the draft before sending. Chat attachments go to the lead; inbox attachments go to the selected worker. Small raster images get a thumbnail. Click a saved attachment to open it with the desktop's file handler.

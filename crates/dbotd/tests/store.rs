@@ -53,6 +53,7 @@ fn drive(store: &mut Store, m: MissionId) -> Mission {
         workspace: None,
         kind: dbot_core::MissionKind::Full,
         solo: None,
+        origin: None,
     };
     mission.apply_event(&created);
     store.append(m, &created).unwrap();

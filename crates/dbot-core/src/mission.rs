@@ -81,6 +81,8 @@ pub struct Mission {
     pub kind: MissionKind,
     #[serde(skip)]
     pub solo: Option<Box<Solo>>,
+    /// The agent session that started this mission (`dbot session`), if it came from one.
+    pub origin: Option<Box<str>>,
     pub phase: Phase,
     pub round: u8,
     pub cancelled: bool,
@@ -128,6 +130,7 @@ impl Mission {
             workspace: None,
             kind: MissionKind::Full,
             solo: None,
+            origin: None,
             phase: Phase::Plan,
             round: 0,
             cancelled: false,
@@ -443,6 +446,7 @@ impl Mission {
                 workspace,
                 kind,
                 solo,
+                origin,
                 ..
             } => {
                 self.title = title.clone();
@@ -450,6 +454,7 @@ impl Mission {
                 self.workspace = *workspace;
                 self.kind = *kind;
                 self.solo = solo.clone();
+                self.origin = origin.clone();
             }
             Event::PhaseEntered { phase, round, .. } => {
                 self.phase = *phase;

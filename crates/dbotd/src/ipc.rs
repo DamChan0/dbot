@@ -32,6 +32,8 @@ pub struct RunRequest {
     pub spec: bool,
     #[serde(default)]
     pub files: Vec<Box<str>>,
+    /// The agent session this run was started from (`DBOT_ORIGIN_SESSION`).
+    pub origin: Option<Box<str>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,6 +55,8 @@ pub enum Req {
         isolate: bool,
         /// The workspace this mission belongs to (`w0`).
         workspace: Option<WsId>,
+        /// The agent session this mission was started from (`DBOT_ORIGIN_SESSION`).
+        origin: Option<Box<str>>,
     },
     Run(RunRequest),
     Wait {
@@ -61,6 +65,20 @@ pub enum Req {
         ids: Vec<MissionId>,
     },
     Workers,
+    /// Registers (or refreshes) an agent session that is in dbot mode.
+    #[serde(rename = "session_attach")]
+    SessionAttach {
+        harness: Box<str>,
+        id: Box<str>,
+        cwd: Box<str>,
+        title: Option<Box<str>>,
+        /// Process of the session; the session is dropped once it is gone.
+        pid: Option<u32>,
+    },
+    #[serde(rename = "session_detach")]
+    SessionDetach {
+        id: Box<str>,
+    },
     #[serde(rename = "ws_create")]
     WsCreate {
         name: Box<str>,

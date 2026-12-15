@@ -219,6 +219,7 @@ impl Actor {
                 qa: req.qa,
                 files,
             })),
+            origin: req.origin.filter(|o| crate::sessions::valid_id(o)),
         };
         self.claim_id(id);
         self.missions.push(Mission::new(id, self.policy));

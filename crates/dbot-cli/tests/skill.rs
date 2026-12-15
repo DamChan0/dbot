@@ -266,7 +266,7 @@ fn installs_every_present_harness_and_preserves_foreign_commands() {
     }
     let install = home.run(&["install"]);
     let rows = install["targets"].as_array().unwrap();
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 15);
     let mut installed = Vec::new();
     for row in rows {
         if row["harness"] == "Cursor" {
@@ -278,6 +278,20 @@ fn installs_every_present_harness_and_preserves_foreign_commands() {
         let path = Path::new(row["path"].as_str().unwrap());
         if row["entry"] == "Skill" {
             assert_eq!(fs::read_link(path).unwrap(), home.path("data/dbot/skill"));
+        } else if row["entry"] == "dbot-mode extension" {
+            let text = fs::read_to_string(path).unwrap();
+            assert_eq!(text.lines().next(), Some("// dbot managed extension"));
+            let harness = if path.extension().unwrap() == "ts" {
+                "omp"
+            } else {
+                "pi"
+            };
+            assert!(
+                text.contains(&format!("const HARNESS = '{harness}'")),
+                "{}",
+                path.display()
+            );
+            assert!(!text.contains("@@HARNESS@@"));
         } else {
             let text = fs::read_to_string(path).unwrap();
             assert!(
@@ -303,9 +317,22 @@ fn installs_every_present_harness_and_preserves_foreign_commands() {
 
     let claude = home.path(".claude/commands/dbot.md");
     fs::write(&claude, "user's command").unwrap();
-    assert_eq!(home.run(&["install"])["targets"][2]["status"], "conflict");
+    let mode = home.path(".omp/agent/extensions/dbot-mode.ts");
+    fs::write(&mode, "user's extension").unwrap();
+    let report = home.run(&["install"]);
+    assert_eq!(report["targets"][2]["status"], "conflict");
+    assert_eq!(
+        report["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["status"] == "conflict")
+            .count(),
+        2
+    );
     home.run(&["uninstall"]);
     assert_eq!(fs::read_to_string(&claude).unwrap(), "user's command");
+    assert_eq!(fs::read_to_string(&mode).unwrap(), "user's extension");
     let forced = home.run(&["install", "--force"]);
     let row = &forced["targets"][2];
     assert_eq!(row["status"], "installed");

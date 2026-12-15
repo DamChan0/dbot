@@ -181,9 +181,10 @@ impl Board<'_> {
         let backend = v["backend"].as_str();
         let missions = v["missions"].as_array().map_or(&[][..], Vec::as_slice);
         self.header = format!(
-            "{BOLD}dbot watch{NORMAL}  backend {}  {} missions",
+            "{BOLD}dbot watch{NORMAL}  backend {}  {} missions{}",
             s(&v["backend"]),
-            missions.len()
+            missions.len(),
+            crate::session::summary(v),
         );
         self.rows.clear();
         for m in missions
@@ -214,10 +215,13 @@ impl Board<'_> {
             let ws = m["workspace"]
                 .as_str()
                 .map_or(String::new(), |w| format!(" ({w})"));
+            let from = Some(crate::session::origin_label(v, m))
+                .filter(|l| !l.is_empty())
+                .map_or(String::new(), |l| format!("  {DIM}from {l}{NORMAL}"));
             let (done, total) = crate::todo_progress(m);
             self.rows.push(Row {
                 text: format!(
-                    "{BOLD}#{id}{NORMAL} [\x1b[{color}m{shown}\x1b[39m r{}] {done}/{total} todos{ws}{extra}  {BOLD}{}{NORMAL}",
+                    "{BOLD}#{id}{NORMAL} [\x1b[{color}m{shown}\x1b[39m r{}] {done}/{total} todos{ws}{extra}{from}  {BOLD}{}{NORMAL}",
                     m["round"],
                     first_line(m["title"].as_str()),
                 ),

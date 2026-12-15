@@ -62,6 +62,7 @@ struct Dbot {
     files: Vec<PathBuf>,
     missions: Vec<MissionView>,
     history: Vec<MissionView>,
+    sessions: Vec<engine::SessionView>,
     show_history: bool,
     selection: Option<WsId>,
     chat: Vec<ChatMessage>,
@@ -201,6 +202,7 @@ impl Dbot {
             workspaces: Vec::new(),
             missions: Vec::new(),
             history: Vec::new(),
+            sessions: Vec::new(),
             show_history: false,
             selection: None,
             chat: Vec::new(),
@@ -221,6 +223,7 @@ impl Dbot {
                 self.workspaces = snapshot.workspaces;
                 self.missions = snapshot.missions;
                 self.history = snapshot.history;
+                self.sessions = snapshot.sessions;
                 self.backend = Some(snapshot.backend);
                 self.connected = true;
                 self.error = None;
@@ -301,6 +304,7 @@ impl Dbot {
                     self.scroll.scroll_to_bottom();
                 }
             }
+            Ok(Frame::Notice(Notice::Sessions { sessions })) => self.sessions = sessions,
             Ok(Frame::Notice(Notice::MissionDeleted { id })) => {
                 mission::delete(&mut self.history, id);
                 if self.selected_mission == Some(id) {

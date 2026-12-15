@@ -363,6 +363,29 @@ Options:
   -h, --help  Print help
 ```
 
+## `dbot session --help`
+
+```text
+Register agent sessions that are in dbot mode (used by `/dbot-mode`)
+
+Usage: dbot session <COMMAND>
+
+Commands:
+  attach  Register (or refresh) a session in dbot mode. Run by the dbot-mode extension each turn
+  detach  Remove a session from dbot mode
+
+Usage: dbot session attach [OPTIONS] --harness <HARNESS> --id <ID>
+      --harness <HARNESS>  Agent harness of the session (omp, pi, claude)
+      --cwd <CWD>          Default: the current directory
+      --title <TITLE>
+      --pid <PID>          The session's process; it is dropped once that process is gone
+      --json
+
+Usage: dbot session detach --id <ID>
+```
+
+Sessions live in the engine's memory, appear in `dbot status` and `dbot watch`, and are dropped when their `--pid` is gone, after three hours without a re-attach, or on `detach`. `/dbot-mode on|off|status` is a chat command, not a CLI command. When `DBOT_ORIGIN_SESSION=<session id>` is set, `dbot mission create` and `dbot run` record it as the mission's origin.
+
 ## `dbot mission create --help`
 
 ```text

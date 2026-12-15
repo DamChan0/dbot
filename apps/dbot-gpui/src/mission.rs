@@ -23,6 +23,9 @@ pub struct MissionView {
     pub todos: Vec<Todo>,
     #[serde(default)]
     pub finished: Option<u64>,
+    /// Id of the dbot-mode agent session that started this mission.
+    #[serde(default)]
+    pub origin: Option<Box<str>>,
 }
 
 #[derive(Deserialize)]
@@ -66,6 +69,7 @@ pub fn apply(
         cwd,
         workspace,
         kind,
+        origin,
         ..
     } = event
     {
@@ -87,6 +91,7 @@ pub fn apply(
             ui_change: false,
             tasks: Vec::new(),
             finished: None,
+            origin,
         });
         return true;
     }
@@ -267,6 +272,7 @@ mod tests {
                 workspace: Some(WsId(5)),
                 kind: MissionKind::Full,
                 solo: None,
+                origin: None,
             },
             Event::TaskQueued {
                 task,
@@ -340,6 +346,7 @@ mod tests {
             workspace: None,
             kind: MissionKind::Solo,
             solo: None,
+            origin: None,
         };
         assert!(apply(missions, history, event(id, created)));
     }

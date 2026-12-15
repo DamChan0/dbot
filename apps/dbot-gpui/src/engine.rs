@@ -37,6 +37,14 @@ pub struct ChatMessage {
     pub files: Vec<PathBuf>,
 }
 
+/// An agent session in dbot mode (`dbot session attach`).
+#[derive(Deserialize)]
+pub struct SessionView {
+    pub harness: Box<str>,
+    pub id: Box<str>,
+    pub cwd: Box<str>,
+}
+
 #[derive(Deserialize)]
 pub struct Snapshot {
     pub workspaces: Vec<WorkspaceView>,
@@ -44,6 +52,8 @@ pub struct Snapshot {
     pub backend: BackendKind,
     #[serde(default)]
     pub history: Vec<MissionView>,
+    #[serde(default)]
+    pub sessions: Vec<SessionView>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +81,9 @@ pub enum Notice {
     },
     MissionDeleted {
         id: MissionId,
+    },
+    Sessions {
+        sessions: Vec<SessionView>,
     },
 }
 
