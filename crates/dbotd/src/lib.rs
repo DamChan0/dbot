@@ -8,6 +8,7 @@ pub mod ipc;
 pub mod lead;
 pub mod limit;
 pub mod models;
+mod optin;
 pub mod paths;
 pub mod prompt;
 pub mod sessions;

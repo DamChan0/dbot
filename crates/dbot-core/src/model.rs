@@ -36,6 +36,11 @@ pub struct Solo {
     pub after: Vec<crate::MissionId>,
     pub qa: bool,
     pub files: Vec<Box<str>>,
+    /// MCP servers and skills the worker opted into (`dbot run --mcp/--skill`); older logs have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<Box<str>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<Box<str>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

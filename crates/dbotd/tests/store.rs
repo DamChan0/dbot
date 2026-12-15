@@ -54,6 +54,8 @@ fn drive(store: &mut Store, m: MissionId) -> Mission {
         kind: dbot_core::MissionKind::Full,
         solo: None,
         origin: None,
+        mcp: Vec::new(),
+        skills: Vec::new(),
     };
     mission.apply_event(&created);
     store.append(m, &created).unwrap();
@@ -174,4 +176,41 @@ fn old_log_replays_without_workspace_and_new_log_keeps_it() {
     assert_eq!(back.len(), 2);
     assert_eq!(back[0].workspace, None);
     assert_eq!(back[1].workspace, Some(dbot_core::WsId(4)));
+}
+
+/// Logs from before `--mcp`/`--skill` replay with no opt-ins; new ones keep theirs.
+#[test]
+fn old_log_replays_without_opt_ins_and_new_log_keeps_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::under(dir.path());
+    let solo = r#""kind":"solo","solo":{"agent":"omp","model":"","worker":null,"after":[],"qa":false,"files":[]"#;
+    for (id, created) in [
+        (0, format!(r#"{{"ts":1,"t":"MissionCreated","id":0,"title":"old","cwd":"/tmp",{solo}}}}}"#)),
+        (1, r#"{"ts":1,"t":"MissionCreated","id":1,"title":"old","cwd":"/tmp"}"#.to_owned()),
+        (
+            2,
+            format!(r#"{{"ts":1,"t":"MissionCreated","id":2,"title":"new","cwd":"/tmp",{solo},"mcp":["hermes"],"skills":["dbot"]}}}}"#),
+        ),
+        (
+            3,
+            r#"{"ts":1,"t":"MissionCreated","id":3,"title":"new","cwd":"/tmp","mcp":["blender"],"skills":["x"]}"#.to_owned(),
+        ),
+    ] {
+        let d = paths.mission_dir(MissionId(id));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("events.jsonl"), format!("{created}\n")).unwrap();
+    }
+    let back = restore(&paths);
+    assert_eq!(back.len(), 4);
+    let solo = |m: &Mission| m.solo.as_ref().map(|s| (s.mcp.clone(), s.skills.clone()));
+    assert_eq!(solo(&back[0]), Some((vec![], vec![])));
+    assert!(back[1].mcp.is_empty() && back[1].skills.is_empty());
+    assert_eq!(
+        solo(&back[2]),
+        Some((vec!["hermes".into()], vec!["dbot".into()]))
+    );
+    assert_eq!(
+        (&*back[3].mcp, &*back[3].skills),
+        (&["blender".into()][..], &["x".into()][..])
+    );
 }

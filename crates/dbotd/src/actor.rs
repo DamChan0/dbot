@@ -785,7 +785,7 @@ impl Actor {
                         .then_some(run.worker.as_deref())
                         .flatten()
                         .map(|name| solo::worker_dir(&self.paths.state, name));
-                    match solo::command(&self.cfg, run, &dir, worker.as_deref()) {
+                    match solo::command(&self.cfg, run, &dir, worker.as_deref(), &self.paths.home) {
                         Ok((argv, extra_env)) => {
                             env.extend(extra_env);
                             with_extra = argv;
@@ -810,16 +810,21 @@ impl Actor {
                         (true, None) => Vec::new(),
                     };
                     env.push(("DBOT_MODEL", model.clone()));
-                    if extra.is_empty() {
-                        cmd
-                    } else {
-                        with_extra = cmd
-                            .iter()
-                            .cloned()
-                            .chain(extra.into_iter().map(Into::into))
-                            .collect();
-                        &with_extra
+                    let mut argv = cmd.to_vec();
+                    argv.extend(extra.into_iter().map(Into::into));
+                    match crate::optin::apply(
+                        &self.paths.home,
+                        agent,
+                        &mut argv,
+                        &dir,
+                        &mission.mcp,
+                        &mission.skills,
+                    ) {
+                        Ok(extra_env) => env.extend(extra_env),
+                        Err(e) => return fail(self, e),
                     }
+                    with_extra = argv;
+                    &with_extra
                 };
                 let spec = SpawnSpec {
                     cmd,
@@ -1495,6 +1500,7 @@ impl Actor {
             self.run_waiters.retain(|w| !w.is_closed());
             return;
         };
+        let req = *req;
         if let Req::Usage { refresh } = req {
             return self.usage(refresh, reply);
         }
@@ -1529,6 +1535,8 @@ impl Actor {
                 origin,
                 agent,
                 model,
+                mcp,
+                skills,
             } => {
                 if isolate {
                     return Err("isolate is not supported yet".into());
@@ -1548,6 +1556,15 @@ impl Actor {
                     (None, Some(_)) => return Err("--model needs --agent".into()),
                     (Some(a), m) => Some(self.pair_ok(a, m.unwrap_or(""))?),
                 };
+                let mcp = crate::optin::normalize("MCP server", mcp)?;
+                let skills = crate::optin::normalize("skill", skills)?;
+                let mut used: Vec<&str> = match &chosen {
+                    Some((a, _)) => vec![&**a],
+                    None => Role::ALL.iter().map(|&r| self.cfg.agent_for(r)).collect(),
+                };
+                used.sort_unstable();
+                used.dedup();
+                crate::optin::check(&self.paths.home, &used, &mcp, &skills)?;
                 let wi = workspace.map(|w| self.ws_idx(w)).transpose()?;
                 let cwd = match (cwd, wi) {
                     (Some(c), _) => c,
@@ -1579,6 +1596,8 @@ impl Actor {
                         kind: MissionKind::Full,
                         solo: None,
                         origin: origin.filter(|o| sessions::valid_id(o)),
+                        mcp,
+                        skills,
                     },
                 );
                 if let Some((agent, model)) = chosen {
@@ -2683,6 +2702,8 @@ mod tests {
                 kind: MissionKind::Full,
                 solo: None,
                 origin: None,
+                mcp: Vec::new(),
+                skills: Vec::new(),
             },
             Event::PhaseEntered {
                 mission: m,
@@ -2773,6 +2794,8 @@ mod tests {
             origin: origin.map(Into::into),
             agent: None,
             model: None,
+            mcp: Vec::new(),
+            skills: Vec::new(),
         };
         actor.handle(create(Some("omp-1"))).await.unwrap();
         actor.handle(create(None)).await.unwrap();

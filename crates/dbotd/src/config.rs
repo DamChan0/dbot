@@ -173,21 +173,49 @@ fn default_agents() -> Vec<Agent> {
     // so tool approval prompts are turned off (workers run tools unattended).
     // Codex's TUI stops at folder-trust and hook-review dialogs, so roles that are never
     // resumed run `codex exec`, which has no TUI.
+    // Workers start slim: no manager AGENTS.md/skills/rules/extensions (omp), no user
+    // settings/MCP/slash commands (claude), no AGENTS.md docs (codex). The worker prompt
+    // carries everything a worker needs. A user `[agents.X] cmd` replaces these wholesale.
     vec![
-        a("omp", &["omp", "--auto-approve"], None),
+        a(
+            "omp",
+            &[
+                "omp",
+                "--auto-approve",
+                "--no-context-files",
+                "--no-skills",
+                "--no-rules",
+                "--no-extensions",
+            ],
+            None,
+        ),
         a(
             "claude",
-            &["claude", "--dangerously-skip-permissions"],
+            &[
+                "claude",
+                "--dangerously-skip-permissions",
+                "--setting-sources",
+                "project,local",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+            ],
             None,
         ),
         a(
             "codex",
-            &["codex", "--dangerously-bypass-approvals-and-sandbox"],
+            &[
+                "codex",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "-c",
+                "project_doc_max_bytes=0",
+            ],
             Some(&[
                 "codex",
                 "exec",
                 "--dangerously-bypass-approvals-and-sandbox",
                 "--skip-git-repo-check",
+                "-c",
+                "project_doc_max_bytes=0",
             ]),
         ),
     ]

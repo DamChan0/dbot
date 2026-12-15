@@ -1112,3 +1112,129 @@ fn workers_message_each_other_and_the_lead() {
     assert_eq!(r["ok"], false, "{r}");
     c.call(r#"{"op":"cancel","mission":0}"#);
 }
+
+/// Worker stand-in that records how it was launched, then reports done.
+const RECORDER: &str = r#"printf '%s\n' "$@" > "$DBOT_TASK_DIR/argv.txt"; printf '%s' "$PI_CODING_AGENT_DIR" > "$DBOT_TASK_DIR/agentdir.txt"; printf '%s' '{"status":"done","summary":"ok","verification":"v"}' > "$DBOT_TASK_DIR/result.json.tmp" && mv "$DBOT_TASK_DIR/result.json.tmp" "$DBOT_TASK_DIR/result.json""#;
+
+/// A user home with two omp MCP servers (`hermes`, `blender`) and two skills.
+fn opt_in_home(home: &Path) {
+    let agent = home.join(".omp/agent");
+    std::fs::create_dir_all(&agent).unwrap();
+    std::fs::write(agent.join("agent.db"), "db").unwrap();
+    std::fs::write(
+        agent.join("mcp.json"),
+        r#"{"mcpServers":{"hermes":{"command":"h"},"blender":{"command":"b"}}}"#,
+    )
+    .unwrap();
+    for skill in ["dbot", "other"] {
+        let dir = home.join(".agents/skills").join(skill);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "x").unwrap();
+    }
+}
+
+fn omp_recorder() -> Config {
+    Config {
+        backend: BackendChoice::Pty,
+        impl_agent: "omp".into(),
+        review_agent: "omp".into(),
+        agents: vec![Agent {
+            name: "omp".into(),
+            cmd: vec!["sh".into(), "-c".into(), RECORDER.into(), "agent".into()],
+            oneshot_cmd: None,
+        }],
+        ..Config::default()
+    }
+}
+
+fn run_and_record(c: &mut Client, p: &Paths, extra: Value) -> (Vec<String>, Value) {
+    let mut req = json!({"op": "run", "title": "t", "cwd": "/tmp", "agent": "omp"});
+    req.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let r = c.call(&req.to_string());
+    assert_eq!(r["ok"], true, "{r}");
+    let id = r["mission"].as_u64().unwrap();
+    let w = c.call(&json!({"op": "wait", "ids": [id]}).to_string());
+    assert_eq!(w["runs"][0]["result"]["status"], "done", "{w}");
+    let tasks = p.mission_dir(dbot_core::MissionId(id as u32)).join("tasks");
+    let task = std::fs::read_dir(tasks)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let argv = std::fs::read_to_string(task.join("argv.txt")).unwrap();
+    let agent_dir = std::fs::read_to_string(task.join("agentdir.txt")).unwrap();
+    let mcp =
+        serde_json::from_slice(&std::fs::read(Path::new(&agent_dir).join("mcp.json")).unwrap())
+            .unwrap();
+    (argv.lines().map(str::to_owned).collect(), mcp)
+}
+
+#[test]
+fn spawn_command_has_only_the_opted_in_mcp_servers_and_skills() {
+    let dir = tempfile::tempdir().unwrap();
+    opt_in_home(&dir.path().join("home"));
+    let p = start_with(dir.path(), omp_recorder());
+    let mut c = Client::new(&p);
+
+    let (argv, mcp) = run_and_record(&mut c, &p, json!({"mcp": ["hermes"], "skills": ["dbot"]}));
+    assert!(argv.contains(&"--skills=dbot".to_owned()), "{argv:?}");
+    assert_eq!(mcp["mcpServers"], json!({"hermes": {"command": "h"}}));
+    assert_eq!(mcp["disabledServers"], json!(["blender"]));
+
+    let (argv, mcp) = run_and_record(&mut c, &p, json!({}));
+    assert!(!argv.iter().any(|a| a.starts_with("--skills")), "{argv:?}");
+    assert_eq!(mcp["mcpServers"], json!({}));
+    assert_eq!(mcp["disabledServers"], json!(["blender", "hermes"]));
+}
+
+#[test]
+fn unknown_mcp_server_or_skill_is_refused_at_submit() {
+    let dir = tempfile::tempdir().unwrap();
+    opt_in_home(&dir.path().join("home"));
+    let p = start_with(dir.path(), omp_recorder());
+    let mut c = Client::new(&p);
+    for (op, field, name) in [
+        ("run", "mcp", "nope"),
+        ("run", "skills", "nope"),
+        ("create", "mcp", "nope"),
+        ("create", "skills", "../etc"),
+    ] {
+        let req = json!({"op": op, "title": "t", "cwd": "/tmp", "agent": "omp", field: [name]});
+        let r = c.call(&req.to_string());
+        assert_eq!(r["ok"], false, "{op} {field}: {r}");
+        assert!(r["error"].as_str().unwrap().contains(name), "{r}");
+    }
+    assert!(
+        c.call(r#"{"op":"snapshot"}"#)["missions"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn mission_opt_ins_survive_a_daemon_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    opt_in_home(root);
+    std::fs::create_dir_all(root.join("config/dbot")).unwrap();
+    std::fs::write(
+        root.join("config/dbot/config.toml"),
+        "impl_agent = \"omp\"\nreview_agent = \"omp\"\n[agents.omp]\ncmd = [\"sleep\", \"2\"]\n",
+    )
+    .unwrap();
+    let (d, p) = common::Daemon::start(root, &mut common::daemon_command(root));
+    let r = Client::new(&p).call(
+        r#"{"op":"create","title":"t","cwd":"/tmp","agent":"omp","mcp":["hermes"],"skills":["dbot"]}"#,
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    drop(d);
+
+    let (_d, p) = common::Daemon::start(root, &mut common::daemon_command(root));
+    let s = Client::new(&p).call(r#"{"op":"snapshot"}"#);
+    assert_eq!(s["missions"][0]["mcp"], json!(["hermes"]), "{s}");
+    assert_eq!(s["missions"][0]["skills"], json!(["dbot"]), "{s}");
+}

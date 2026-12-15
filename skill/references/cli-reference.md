@@ -67,6 +67,8 @@ Options:
       --name <NAME>              Branch name for the new worktree
       --after <AFTER>            Run only after this run or mission finishes successfully. Repeatable
       --qa                       
+      --mcp <NAME>               Give the slim worker this MCP server from your harness config. Repeatable
+      --skill <NAME>             Give the slim worker this skill from your harness skills. Repeatable
       --file <PATH>              
       --detach                   Print the run id immediately without waiting
       --json                     
@@ -403,6 +405,8 @@ Options:
       --workspace <WORKSPACE>  Workspace id (w0); default: $DBOT_WORKSPACE
       --agent <AGENT>          Run every role of the mission on this agent (omp, claude, codex) instead of the configured ones; no automatic switching happens afterwards
       --model <MODEL>          Model for that agent (default: its own); needs --agent
+      --mcp <NAME>             Give the slim workers this MCP server from your harness config. Repeatable
+      --skill <NAME>           Give the slim workers this skill from your harness skills. Repeatable
   -h, --help                   Print help
 ```
 

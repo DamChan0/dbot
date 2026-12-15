@@ -183,7 +183,21 @@ All keys are optional in `$XDG_CONFIG_HOME/dbot/config.toml` (default `~/.config
 | `agents.<name>.cmd` | Built-ins below; empty for a new agent | Worker argv; Dbot appends an instruction to read the task prompt. |
 | `agents.<name>.oneshot_cmd` | Built-ins below; otherwise unset | Non-implementation roles use this argv if nonempty, otherwise use `cmd`. |
 
-Built-in worker commands: `omp --auto-approve`, `claude --dangerously-skip-permissions`, and `codex --dangerously-bypass-approvals-and-sandbox`. Codex's `oneshot_cmd` is `codex exec --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check`; the others have no override.
+Built-in worker commands are slim, so each worker starts with a small context: `omp --auto-approve --no-context-files --no-skills --no-rules --no-extensions`, `claude --dangerously-skip-permissions --setting-sources project,local --strict-mcp-config --disable-slash-commands`, and `codex --dangerously-bypass-approvals-and-sandbox -c project_doc_max_bytes=0` (`oneshot_cmd` for codex: `codex exec … --skip-git-repo-check -c project_doc_max_bytes=0`; the others have none). Setting `agents.<name>.cmd` replaces these, so the worker is no longer slim.
+
+### Slim worker and opt-ins
+
+Workers get no user context files, skills, rules, extensions or MCP servers, which cuts the first request from about 23.7k to 12.9k tokens (omp) and from about 81k to 22k (claude); see `~/work-notes/dbot/results/worker-context.md` for the measurements. A task that needs one back opts in, repeatable, on `dbot run` and `dbot mission create`:
+
+```sh
+dbot run 'Query the board with hermes' --mcp hermes --skill dbot
+```
+
+Names are looked up in the harness's own config: omp in `~/.omp/agent/mcp.json` and `~/.claude.json`, claude in `~/.claude.json`, codex in `~/.codex/config.toml`; skills in `~/.omp/agent/skills`, `~/.agents/skills`, `~/.claude/skills` (omp), `~/.claude/skills` (claude), `~/.codex/skills`, `~/.agents/skills` (codex). An unknown name is refused when the run or mission is submitted, not ignored. A full mission checks every role's agent, so pin one with `--agent` when the name exists for only one harness. The opt-ins are stored with the run or mission and survive a daemon restart.
+
+- **omp** has no MCP flag, so each task gets a private copy of `~/.omp/agent` (symlinks, plus an `mcp.json` that enables only the named servers) through `PI_CODING_AGENT_DIR`. Skills use `--skills=NAME,…`.
+- **claude** gets `--mcp-config` with only the named servers (`--strict-mcp-config` stays) and a per-task `--plugin-dir` holding the named skills; the skill appears as `dbot-skills:NAME`.
+- **codex** turns off every other configured server with `-c mcp_servers.X.enabled=false`. The slim launch does not strip its skills, so `--skill` is only validated.
 
 ## Troubleshooting
 

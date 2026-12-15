@@ -185,6 +185,12 @@ enum MissionCmd {
         /// Model for that agent (default: its own); needs --agent.
         #[arg(long, requires = "agent")]
         model: Option<String>,
+        /// Give the slim workers this MCP server from your harness config. Repeatable.
+        #[arg(long = "mcp", value_name = "NAME")]
+        mcp: Vec<String>,
+        /// Give the slim workers this skill from your harness skills. Repeatable.
+        #[arg(long = "skill", value_name = "NAME")]
+        skills: Vec<String>,
         /// Not supported yet; refused.
         #[arg(long, hide = true)]
         isolate: bool,
@@ -260,6 +266,8 @@ fn main() -> ExitCode {
                     workspace,
                     agent,
                     model,
+                    mcp,
+                    skills,
                     isolate,
                 },
         } => {
@@ -276,7 +284,8 @@ fn main() -> ExitCode {
                 },
             };
             json!({"op": "create", "title": title, "cwd": cwd, "workspace": workspace,
-                "origin": session::origin(), "agent": agent, "model": model})
+                "origin": session::origin(), "agent": agent, "model": model,
+                "mcp": mcp, "skills": skills})
         }
         Cmd::Ws { cmd } => return ws(&paths, cmd),
         Cmd::Watch { mission, interval } => {

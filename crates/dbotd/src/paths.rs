@@ -5,6 +5,8 @@ use dbot_core::{MissionId, TaskId, WsId};
 
 #[derive(Clone, Debug)]
 pub struct Paths {
+    /// The user's home: where the harnesses keep their MCP servers and skills.
+    pub home: PathBuf,
     /// `$XDG_STATE_HOME/dbot`: missions, event logs, task dirs.
     pub state: PathBuf,
     /// `$XDG_RUNTIME_DIR/dbot.sock`.
@@ -33,6 +35,7 @@ impl Paths {
         let config = xdg("XDG_CONFIG_HOME", &home, ".config").join("dbot/config.toml");
         let data = xdg("XDG_DATA_HOME", &home, ".local/share").join("dbot");
         Paths {
+            home,
             state,
             socket,
             config,
@@ -43,6 +46,7 @@ impl Paths {
     /// Everything under one root (tests, sandboxes).
     pub fn under(root: &Path) -> Self {
         Paths {
+            home: root.join("home"),
             state: root.join("state"),
             socket: root.join("dbot.sock"),
             config: root.join("config.toml"),

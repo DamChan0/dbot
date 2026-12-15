@@ -39,6 +39,12 @@ pub(crate) struct Run {
     after: Vec<u16>,
     #[arg(long)]
     qa: bool,
+    /// Give the slim worker this MCP server from your harness config. Repeatable.
+    #[arg(long = "mcp", value_name = "NAME")]
+    mcp: Vec<String>,
+    /// Give the slim worker this skill from your harness skills. Repeatable.
+    #[arg(long = "skill", value_name = "NAME")]
+    skills: Vec<String>,
     #[arg(long = "file", value_name = "PATH")]
     files: Vec<PathBuf>,
     /// Print the run id immediately without waiting.
@@ -98,7 +104,7 @@ impl Run {
                 "op": "run", "title": title, "cwd": cwd, "workspace": workspace, "agent": self.agent,
                 "model": self.model, "difficulty": self.difficulty, "worker": self.worker,
                 "worktree": self.worktree.is_some(), "name": self.name, "after": self.after,
-                "qa": self.qa, "files": files,
+                "qa": self.qa, "files": files, "mcp": self.mcp, "skills": self.skills,
                 "spec": spec.is_some(), "origin": super::session::origin(),
             }),
         )?;

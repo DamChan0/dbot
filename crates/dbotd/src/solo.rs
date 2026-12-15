@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::config::Config;
 use crate::lead::{self, model_args};
+use crate::optin;
 use crate::workspace::Effort;
 
 #[derive(Serialize, Deserialize)]
@@ -75,6 +76,7 @@ pub(crate) fn command(
     run: &Solo,
     task_dir: &Path,
     worker_dir: Option<&Path>,
+    home: &Path,
 ) -> Result<Launch, String> {
     let agent = &*run.agent;
     let worker = worker_dir
@@ -96,6 +98,14 @@ pub(crate) fn command(
         ("DBOT_SOLO", "1".into()),
         ("DBOT_MODEL", run.model.to_string()),
     ];
+    env.extend(optin::apply(
+        home,
+        agent,
+        &mut cmd,
+        task_dir,
+        &run.mcp,
+        &run.skills,
+    )?);
     let mut capture = false;
     match agent {
         "omp" => {
@@ -281,6 +291,8 @@ esac
             after: Vec::new(),
             qa: false,
             files: Vec::new(),
+            mcp: Vec::new(),
+            skills: Vec::new(),
         };
         Worker {
             agent: run.agent.clone(),
@@ -294,7 +306,7 @@ esac
         for (i, summary) in ["new turn", "same thread"].into_iter().enumerate() {
             let task = dir.join(i.to_string());
             fs::create_dir(&task).unwrap();
-            let (argv, env) = command(&cfg, &run, &task, Some(&worker)).unwrap();
+            let (argv, env) = command(&cfg, &run, &task, Some(&worker), dir).unwrap();
             let output = std::process::Command::new(&*argv[0])
                 .args(argv[1..].iter().map(Box::as_ref))
                 .arg("instruction")

@@ -91,6 +91,11 @@ pub struct Mission {
     pub solo: Option<Box<Solo>>,
     /// The agent session that started this mission (`dbot session`), if it came from one.
     pub origin: Option<Box<str>>,
+    /// MCP servers and skills opted into by a full mission (a solo run keeps its own on `solo`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<Box<str>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<Box<str>>,
     pub phase: Phase,
     pub round: u8,
     pub cancelled: bool,
@@ -145,6 +150,8 @@ impl Mission {
             kind: MissionKind::Full,
             solo: None,
             origin: None,
+            mcp: Vec::new(),
+            skills: Vec::new(),
             phase: Phase::Plan,
             round: 0,
             cancelled: false,
@@ -463,6 +470,8 @@ impl Mission {
                 kind,
                 solo,
                 origin,
+                mcp,
+                skills,
                 ..
             } => {
                 self.title = title.clone();
@@ -471,6 +480,8 @@ impl Mission {
                 self.kind = *kind;
                 self.solo = solo.clone();
                 self.origin = origin.clone();
+                self.mcp.clone_from(mcp);
+                self.skills.clone_from(skills);
             }
             Event::PhaseEntered { phase, round, .. } => {
                 self.phase = *phase;

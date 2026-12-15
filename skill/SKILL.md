@@ -25,6 +25,8 @@ dbot run 'Write hello.txt containing hi; report the path' --cwd "$root/demo"
 
 Use the working folder in place of `$root/demo`. Write each task as a self-contained spec: objective, allowed files and exclusions, dependencies, acceptance checks, and the evidence to return. For long specs, supply `@spec.md` as the task argument. Workers must not push, SSH, deploy, or publish. If external work is required, return a blocker naming the command, target, and reason. Real workers run with approval prompts disabled; inspect the diff and run the relevant checks before integrating it.
 
+Workers start slim: no user context files, skills, rules, extensions or MCP servers. If a task needs a harness MCP server or skill, opt in with `--mcp NAME` and `--skill NAME` (repeatable, on `dbot run` and `dbot mission create`); an unknown name is refused at submit. Codex keeps its skills, so `--skill` there is only validated.
+
 ## Parallel runs
 
 Start independent tasks with `--detach`, then join once. Use isolated folders or distinct worktrees when edits may collide. `--worktree new` creates a branch/worktree from `HEAD`; Dbot does not merge it for you.

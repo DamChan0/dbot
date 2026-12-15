@@ -28,6 +28,7 @@ impl Daemon {
         std::fs::create_dir_all(root.join("run")).unwrap();
         let daemon = Self(cmd.stderr(Stdio::inherit()).spawn().unwrap());
         let paths = Paths {
+            home: root.to_path_buf(),
             state: root.join("state/dbot"),
             socket: root.join("run/dbot.sock"),
             config: root.join("config/dbot/config.toml"),

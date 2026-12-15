@@ -145,6 +145,9 @@ impl Actor {
         if named.is_some() && !matches!(agent, "omp" | "claude" | "codex" | "fake") {
             return Err(format!("named workers do not support agent {agent:?}"));
         }
+        let mcp = crate::optin::normalize("MCP server", req.mcp)?;
+        let skills = crate::optin::normalize("skill", req.skills)?;
+        crate::optin::check(&self.paths.home, &[agent], &mcp, &skills)?;
         let requested_model = req
             .model
             .as_deref()
@@ -222,8 +225,12 @@ impl Actor {
                 after: req.after,
                 qa: req.qa,
                 files,
+                mcp,
+                skills,
             })),
             origin: req.origin.filter(|o| crate::sessions::valid_id(o)),
+            mcp: Vec::new(),
+            skills: Vec::new(),
         };
         self.claim_id(id);
         self.missions.push(Mission::new(id, self.policy));

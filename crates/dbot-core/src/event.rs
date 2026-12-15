@@ -24,6 +24,11 @@ pub enum Event {
         /// The agent session (`DBOT_ORIGIN_SESSION`) that started this mission or run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<Box<str>>,
+        /// MCP servers and skills the mission's workers opted into (`--mcp`, `--skill`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mcp: Vec<Box<str>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skills: Vec<Box<str>>,
     },
     PhaseEntered {
         mission: MissionId,
@@ -148,6 +153,8 @@ mod tests {
                 kind: MissionKind::Full,
                 solo: None,
                 origin: Some("omp-1".into()),
+                mcp: vec!["blender".into()],
+                skills: vec!["dbot".into()],
             },
             Event::MissionCreated {
                 id: m,
@@ -162,8 +169,12 @@ mod tests {
                     after: vec![MissionId(0)],
                     qa: false,
                     files: Vec::new(),
+                    mcp: vec!["hermes".into()],
+                    skills: Vec::new(),
                 })),
                 origin: None,
+                mcp: Vec::new(),
+                skills: Vec::new(),
             },
             Event::PhaseEntered {
                 mission: m,
@@ -266,8 +277,15 @@ mod tests {
                 kind: MissionKind::Full,
                 solo: None,
                 origin: None,
+                mcp,
+                skills,
                 ..
-            }
+            } if mcp.is_empty() && skills.is_empty()
+        ));
+        let old_solo = r#"{"t":"MissionCreated","id":1,"title":"t","cwd":"/tmp","kind":"solo","solo":{"agent":"omp","model":"","worker":null,"after":[],"qa":false,"files":[]}}"#;
+        assert!(matches!(
+            serde_json::from_str::<Event>(old_solo).unwrap(),
+            Event::MissionCreated { solo: Some(s), .. } if s.mcp.is_empty() && s.skills.is_empty()
         ));
         let new = r#"{"t":"MissionCreated","id":1,"title":"t","cwd":"/tmp","workspace":"w12"}"#;
         assert!(matches!(

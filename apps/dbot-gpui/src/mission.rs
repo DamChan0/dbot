@@ -282,6 +282,8 @@ mod tests {
                 kind: MissionKind::Full,
                 solo: None,
                 origin: None,
+                mcp: Vec::new(),
+                skills: Vec::new(),
             },
             Event::TaskQueued {
                 task,
@@ -356,6 +358,8 @@ mod tests {
             kind: MissionKind::Solo,
             solo: None,
             origin: None,
+            mcp: Vec::new(),
+            skills: Vec::new(),
         };
         assert!(apply(missions, history, event(id, created)));
     }

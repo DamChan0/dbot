@@ -24,6 +24,14 @@ pub struct PromptCtx<'a> {
     pub solo: Option<&'a Solo>,
 }
 
+/// Worker rules rendered into every prompt, so workers need no manager AGENTS.md (~100 tokens).
+pub const WORKER_RULES: &str = "\n## Worker rules\n\
+- Write the summary and all reports in Korean; keep code, commands and errors verbatim.\n\
+- Back every claim with evidence you saw (file:line, command output); mark the rest `[INFERENCE]`.\n\
+- Verify before `done`: run the cheapest check that covers your change.\n\
+- Minimal diff: no unrelated refactors, no new files or deps unless required.\n\
+- Never push, deploy, publish or use SSH. When blocked, run `dbot ask`.\n";
+
 fn template(role: Role) -> &'static str {
     match role {
         Role::Planner => include_str!("../prompts/planner.md"),
@@ -155,6 +163,7 @@ Never run `git push`, any deploy/release/publish command, `ssh`, `scp` or `rsync
 needed, report `blocked` and put the exact command and why it is needed in `blockers`. {scope}
 "
     );
+    out.push_str(WORKER_RULES);
 }
 
 #[cfg(test)]
@@ -252,5 +261,22 @@ mod tests {
         out.clear();
         render(Role::QaVerify, &ctx(&s, None), &mut out);
         assert!(out.contains("failed_slices") && out.contains("1: ui"));
+    }
+
+    #[test]
+    fn rendered_prompt_with_rules_stays_under_cap() {
+        let s = slices();
+        let mut out = String::new();
+        for role in Role::ALL {
+            out.clear();
+            render(role, &ctx(&s, Some((0, &s[0]))), &mut out);
+            assert!(out.contains("## Worker rules"), "{role:?} lacks rules");
+            assert!(
+                out.len() <= 6000,
+                "{role:?} prompt grew to {} bytes",
+                out.len()
+            );
+        }
+        assert!(WORKER_RULES.len() <= 600);
     }
 }

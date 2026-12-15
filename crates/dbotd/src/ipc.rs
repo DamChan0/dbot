@@ -34,6 +34,11 @@ pub struct RunRequest {
     pub files: Vec<Box<str>>,
     /// The agent session this run was started from (`DBOT_ORIGIN_SESSION`).
     pub origin: Option<Box<str>>,
+    /// MCP servers and skills to give the (otherwise slim) worker.
+    #[serde(default)]
+    pub mcp: Vec<Box<str>>,
+    #[serde(default)]
+    pub skills: Vec<Box<str>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -61,6 +66,11 @@ pub enum Req {
         /// configured defaults.
         agent: Option<Box<str>>,
         model: Option<Box<str>>,
+        /// MCP servers and skills to give the (otherwise slim) workers.
+        #[serde(default)]
+        mcp: Vec<Box<str>>,
+        #[serde(default)]
+        skills: Vec<Box<str>>,
     },
     Run(RunRequest),
     Wait {
@@ -212,7 +222,7 @@ pub enum Reply {
 
 pub enum Call {
     Request {
-        req: Req,
+        req: Box<Req>,
         reply: oneshot::Sender<Reply>,
     },
     WaitDisconnected,
@@ -240,6 +250,7 @@ pub async fn serve(stream: UnixStream, actor: mpsc::Sender<Call>) {
             Ok(req) => {
                 let wait = matches!(req, Req::Wait { .. });
                 let (tx, mut rx) = oneshot::channel();
+                let req = Box::new(req);
                 if actor.send(Call::Request { req, reply: tx }).await.is_err() {
                     return;
                 }
