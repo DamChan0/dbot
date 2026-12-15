@@ -152,8 +152,9 @@ export default class Dbot extends View {
     this.listening = true;
     this.subscription = cx.spawn(async (cx) => {
       let revision;
-      try {
-        for (;;) {
+      let backoff = 1000;
+      for (;;) {
+        try {
           const r = await exec("dbot", revision ? ["panel", revision] : ["panel"], { timeout: 600000 });
           if (r.code !== 0) throw new Error(firstLine(r.stderr) || `dbot exited ${r.code}`);
           if (!r.stdout) continue; // renew expiring exec lease
@@ -162,12 +163,16 @@ export default class Dbot extends View {
           this.stateDir = next.state;
           revision = next.revision;
           this.down = null;
+          backoff = 1000;
           cx.notify();
+        } catch (e) {
+          // Engine restarted or gone: show it, then retry with a fresh snapshot.
+          this.down = String(e?.message ?? e);
+          revision = undefined;
+          cx.notify();
+          await cx.sleep(backoff);
+          backoff = Math.min(backoff * 2, 30000);
         }
-      } catch (e) {
-        this.down = String(e?.message ?? e);
-        this.listening = false;
-        cx.notify();
       }
     });
   }
@@ -368,8 +373,8 @@ export default class Dbot extends View {
         .children(this.data.sessions.map((s) => div().truncate().child(`dbot mode · ${s.harness} ${s.id.slice(0, 8)} · ${s.runs} active run${s.runs === 1 ? "" : "s"} · ${s.cwd}`)))))
       .when(Boolean(this.down), (d) => d.child(v_flex().p(8).gap(6).text_color(t.blocked)
         .child(div().child(this.down))
+        .child(div().text_color(t.muted).child("Reconnecting automatically…"))
         .child(h_flex().gap(6)
-          .child(this.button(t, "connect", "Reconnect", (cx) => this.subscribe(cx)))
           .child(this.button(t, "start", "Start engine", (cx) => this.act(cx, "status"))))))
       .child(open || archived ? this.detail(t, open ?? archived, !open) : v_flex().id("missions").flex_1().min_h(0).p(8).gap(6).overflow_y_scrollbar()
         .child(h_flex().gap(5).items_center()
