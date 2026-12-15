@@ -1,10 +1,10 @@
 # Dbot panel for the Herdr app
 
-`dbot/` is a herdr-app mod that shows dbot missions and lets you act on them. Each mission shows its phase and round, and each task shows its role, slice, round, status and a one-line summary. Stalled, blocked and failed tasks expand to show the reason and the last output lines. Clicking any other task whose terminal has finished expands it the same way.
+`dbot/` shows one row per mission with its title, phase, round and checklist progress. Open a mission to view its checklist, worker graph, or logs and errors. **Missions** returns to the list.
 
-- Every 2 s the panel runs `dbot status --json`. When a poll fails, the interval doubles, up to 30 s. The panel queries only while the engine socket exists, so watching never starts the engine. When the engine is down, the panel says "Engine not running" and offers a **Start engine** button.
-- Buttons: **Approve** and **Reject** (in `plan_review`), **Retry** (for failed, blocked or stalled tasks in a live mission's current round), and **Cancel** (for live missions). Reject and Cancel ask first in Herdr's `confirm` dialog.
-- While a task's herdr terminal (`terminal`, named `dbot-t<task>`) is running, clicking the task or its ↗ button focuses that terminal's pane. A terminal without a pane opens in a peek, which has a "keep as tab" option.
+- The panel subscribes to the Dbot engine. It never starts the engine just to watch it; use **Start engine** or **Reconnect** if disconnected.
+- The mission header offers **Approve plan**, **Reject**, **Retry**, **Cancel**, and **Answer** when applicable. Plan rejection accepts a reason; cancellation asks for confirmation.
+- In **Log / Errors**, click a task to expand its output. The ↗ button focuses a live Herdr terminal, or opens a peek when it has no pane.
 
 ## Install
 

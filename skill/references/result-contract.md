@@ -18,6 +18,8 @@ Write `result.json.tmp` in the task directory and rename it to `result.json` aft
 
 `files` optionally lists returned attachments by absolute path or path relative to the task directory. Planners supply `slices` (each has `name`, optional `files`, and zero-based `deps`), and set `ui_change` if UI verification is needed. QA can identify slices to rework via zero-based `failed_slices`. For `blocked`, name the exact decision or command, target, and reason.
 
+Use optional `"todos_done": [1, 4]` to check completed mission items by ID. IDs are shown in the worker prompt and `dbot todo <mission>`; they are not slice indexes. Report only work actually completed, even if the result is blocked. Planners put their Markdown `## Steps` checklist in `summary`; a step whose text exactly matches a slice name is checked when that slice finishes.
+
 ## `ask.json`
 
 Prefer `dbot ask` from inside the worker. It writes `ask.json` atomically with `question` and `helper: true`, waits for `answer.json`, and prints the reply. Use the current attempt's task directory if an interactive session has been resumed. Legacy interactive workers can write `{"question":"…"}` to `ask.json.tmp`, rename it to `ask.json`, and wait for the coordinator's reply in the terminal. Do not write a second ask while one is pending.

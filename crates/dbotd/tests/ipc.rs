@@ -171,6 +171,7 @@ fn subscribe_gets_phase_events() {
         true
     );
     let (mut seen, mut activity) = (Vec::new(), Vec::new());
+    let mut todo_update = None;
     loop {
         let ev = sub.line();
         if let Some(s) = ev["activity"].as_u64() {
@@ -178,6 +179,10 @@ fn subscribe_gets_phase_events() {
             continue;
         }
         let t = ev["event"]["t"].as_str().unwrap().to_string();
+        if t == "TodosChanged" {
+            todo_update = Some(ev["event"]["todos"].clone());
+            continue;
+        }
         let phase = ev["event"]["phase"].as_str().map(str::to_string);
         seen.push(t.clone());
         if phase.as_deref() == Some("plan_review") {
@@ -188,6 +193,13 @@ fn subscribe_gets_phase_events() {
         }
     }
     assert_eq!(activity, [0], "planner session output is announced once");
+    let todos = todo_update.expect("the subscriber should receive the planner's checklist");
+    assert_eq!(todos[0]["done"], true);
+    assert_eq!(todos[1]["done"], false);
+    assert_eq!(
+        todos,
+        c.call(r#"{"op":"snapshot"}"#)["missions"][0]["todos"]
+    );
     assert_eq!(
         seen,
         [

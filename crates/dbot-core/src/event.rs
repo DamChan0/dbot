@@ -69,6 +69,11 @@ pub enum Event {
         mission: MissionId,
         reason: Box<str>,
     },
+    TodosChanged {
+        mission: MissionId,
+        #[serde(default)]
+        todos: Vec<crate::Todo>,
+    },
     /// The task is superseded by a new attempt (`dbot retry`, or the engine after the
     /// worker crashed: `reason`).
     TaskRetried {
@@ -99,6 +104,7 @@ mod tests {
             }]),
             ui_change: true,
             failed_slices: smallvec![1],
+            todos_done: vec![2],
         }
     }
 
@@ -166,6 +172,15 @@ mod tests {
             Event::Answered { task: t },
             Event::Approved { mission: m },
             Event::Cancelled { mission: m },
+            Event::TodosChanged {
+                mission: m,
+                todos: vec![crate::Todo {
+                    id: 1,
+                    text: "first".into(),
+                    done: true,
+                    task: Some(t),
+                }],
+            },
             Event::PlanRejected {
                 mission: m,
                 reason: "split b".into(),
@@ -221,6 +236,7 @@ mod tests {
         assert!(r.files_changed.is_empty() && r.blockers.is_empty());
         assert!(r.files.is_empty());
         assert!(r.slices.is_none() && !r.ui_change && r.failed_slices.is_empty());
+        assert!(r.todos_done.is_empty());
     }
 
     #[test]

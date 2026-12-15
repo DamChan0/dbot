@@ -27,8 +27,17 @@ pub struct RunRequest {
     pub after: Vec<MissionId>,
     #[serde(default)]
     pub qa: bool,
+    /// The first attachment is the spec supplied as `dbot run @file`.
+    #[serde(default)]
+    pub spec: bool,
     #[serde(default)]
     pub files: Vec<Box<str>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TodoEdit {
+    pub id: u32,
+    pub done: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -111,6 +120,10 @@ pub enum Req {
         refresh: bool,
     },
     Snapshot,
+    Todo {
+        mission: MissionId,
+        edit: Option<TodoEdit>,
+    },
     /// Snapshot once, then one event line per change.
     Subscribe,
     Approve {
@@ -224,16 +237,22 @@ pub async fn serve(stream: UnixStream, actor: mpsc::Sender<Call>) {
                 }
             }
             Reply::Stream(first, mut events) => {
-                let _ = w.write_all(first.as_bytes()).await;
-                let _ = w.write_all(b"\n").await;
-                while let Some(ev) = events.recv().await {
+                if w.write_all(first.as_bytes()).await.is_err() || w.write_all(b"\n").await.is_err()
+                {
+                    return;
+                }
+                loop {
+                    let ev = tokio::select! {
+                        _ = r.fill_buf() => return,
+                        event = events.recv() => event,
+                    };
+                    let Some(ev) = ev else { return };
                     if w.write_all(ev.as_bytes()).await.is_err()
                         || w.write_all(b"\n").await.is_err()
                     {
                         return;
                     }
                 }
-                return;
             }
         }
     }

@@ -479,3 +479,111 @@ fn replay_keeps_backend_handle() {
         (Some(SessionId(9)), Some("term-7"))
     );
 }
+
+#[test]
+fn markdown_todos_stay_in_steps_and_ignore_code() {
+    let markdown = "# Plan\n1. Intro\n## Steps\n- [ ] Implement a\n1. Verify b\n\
+        ### Details\n```md\n- [ ] code sample\n```\n- [x] Publish\n\
+        ## Notes\n- [ ] Other\n";
+    let todos = dbot_core::Todo::checklist(markdown, false);
+    assert_eq!(
+        todos
+            .iter()
+            .map(|t| (t.id, &*t.text, t.done))
+            .collect::<Vec<_>>(),
+        [
+            (1, "Implement a", false),
+            (2, "Verify b", false),
+            (3, "Publish", false)
+        ]
+    );
+    assert_eq!(dbot_core::Todo::checklist("- [ ] Solo task", true)[0].id, 1);
+    assert!(dbot_core::Todo::checklist("- [ ] Not a plan step", false).is_empty());
+}
+
+#[test]
+fn parsed_todos_follow_tasks_and_worker_reports() {
+    let mut h = Harness::new(policy(true));
+    let planner = h.apply(Input::Start)[0].0;
+    h.finish(
+        planner,
+        WorkerResult {
+            summary: "## Steps\n- [ ] a\n2. Document behaviour".into(),
+            ..plan(vec![slice("a", &[], &[])])
+        },
+    );
+    assert_eq!(h.m.todos.len(), 2);
+    let recon = h.apply(Input::Approve)[0].0;
+    let implementation = h.finish(recon, ok())[0].0;
+    assert_eq!(h.m.todos[0].task, Some(implementation));
+    assert!(!h.m.todos[0].done);
+    h.finish(
+        implementation,
+        WorkerResult {
+            todos_done: vec![2, 99],
+            status: ResultStatus::Blocked,
+            ..ok()
+        },
+    );
+    assert!(!h.m.todos[0].done);
+    assert!(h.m.todos[1].done);
+    let retry = h.apply(Input::Retry(implementation))[0].0;
+    assert_eq!(h.m.todos[0].task, Some(retry));
+    h.finish(retry, ok());
+    assert!(h.m.todos.iter().all(|t| t.done));
+    assert!(h.out.iter().any(|e| matches!(e, Effect::Emit(Event::TodosChanged { todos, .. }) if todos.iter().all(|t| t.done))));
+}
+
+#[test]
+fn fallback_todos_reopen_only_the_slice_qa_rejected() {
+    let mut h = Harness::new(policy(true));
+    let impls = h.run_to_impl(two_slices());
+    let states = |m: &Mission| m.todos.iter().map(|t| t.done).collect::<Vec<_>>();
+    assert_eq!(states(&h.m), [true, true, true, false, false, false]);
+    h.finish(impls[0].0, ok());
+    let qa = h.finish(impls[1].0, ok());
+    assert_eq!(states(&h.m), [true, true, true, true, true, false]);
+    let mut rework = Vec::new();
+    for (task, role, _, _) in qa {
+        rework.extend(h.finish(
+            task,
+            if role == Role::QaVerify {
+                qa_fail(&[1])
+            } else {
+                ok()
+            },
+        ));
+    }
+    assert_eq!(states(&h.m), [true, true, true, true, false, false]);
+    assert_eq!(h.m.todos[4].task, Some(rework[0].0));
+    for (task, _, _, _) in h.finish(rework[0].0, ok()) {
+        h.finish(task, ok());
+    }
+    assert!(states(&h.m).into_iter().all(|done| done));
+}
+
+#[test]
+fn legacy_events_rebuild_todos_then_replay_manual_changes() {
+    let m = MissionId(1);
+    let mut mission = Mission::new(m, policy(true));
+    let mut h = Harness::new(policy(true));
+    let planner = h.apply(Input::Start)[0].0;
+    for event in h.out.iter().filter_map(|e| match e {
+        Effect::Emit(ev) if !matches!(ev, Event::TodosChanged { .. }) => Some(ev),
+        _ => None,
+    }) {
+        mission.apply_event(event);
+    }
+    let result = plan(two_slices());
+    mission.apply_event(&Event::TaskFinished {
+        task: planner,
+        result,
+    });
+    assert_eq!(mission.todos.len(), 6);
+    assert!(mission.todos[0].done);
+    let mut todos = mission.todos.clone();
+    todos[0].done = false;
+    let event = Event::TodosChanged { mission: m, todos };
+    mission.apply_event(&serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap());
+    assert!(!mission.todos[0].done);
+}

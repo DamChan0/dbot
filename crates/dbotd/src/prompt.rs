@@ -19,6 +19,7 @@ pub struct PromptCtx<'a> {
     pub feedback: &'a str,
     /// The workspace's notes and files every worker should read first.
     pub notes: &'a str,
+    pub todos: &'a [dbot_core::Todo],
     pub context_files: &'a [Box<str>],
     pub solo: Option<&'a Solo>,
 }
@@ -105,6 +106,12 @@ pub fn render(role: Role, ctx: &PromptCtx<'_>, out: &mut String) {
         out.push_str("This worker runs in print mode. Check the inbox between steps and before finishing; messages are written there without terminal notifications.\n");
     }
 
+    if role != Role::Planner && !ctx.todos.is_empty() {
+        out.push_str("\n## Mission checklist\nReport only items you completed in `todos_done` (IDs below).\n");
+        for todo in ctx.todos.iter().filter(|t| !t.done) {
+            let _ = writeln!(out, "- {}: {}", todo.id, todo.text);
+        }
+    }
     let extra = match role {
         Role::Planner => {
             ",\n  \"slices\": [{\"name\": \"...\", \"files\": [\"path\"], \"deps\": [0]}],\n  \"ui_change\": false"
@@ -131,6 +138,7 @@ to `{dir}/result.json` (`mv`). The engine reads only that file, never your termi
   \"summary\": \"what you did or found\",
   \"files_changed\": [\"path\"],
   \"files\": [\"attachment relative to the task directory, or an absolute path\"],
+  \"todos_done\": [],
   \"verification\": \"commands you ran and their results\",
   \"blockers\": [\"what stops you\"]{extra}
 }}
@@ -182,6 +190,7 @@ mod tests {
             notes: "",
             context_files: &[],
             solo: None,
+            todos: &[],
         }
     }
 

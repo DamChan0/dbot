@@ -214,9 +214,10 @@ impl Board<'_> {
             let ws = m["workspace"]
                 .as_str()
                 .map_or(String::new(), |w| format!(" ({w})"));
+            let (done, total) = crate::todo_progress(m);
             self.rows.push(Row {
                 text: format!(
-                    "{BOLD}#{id}{NORMAL} [\x1b[{color}m{shown}\x1b[39m r{}]{ws}{extra}  {BOLD}{}{NORMAL}",
+                    "{BOLD}#{id}{NORMAL} [\x1b[{color}m{shown}\x1b[39m r{}] {done}/{total} todos{ws}{extra}  {BOLD}{}{NORMAL}",
                     m["round"],
                     first_line(m["title"].as_str()),
                 ),
@@ -231,6 +232,14 @@ impl Board<'_> {
             });
             if collapsed {
                 continue;
+            }
+            if self.only.is_some() {
+                for todo in m["todos"].as_array().into_iter().flatten() {
+                    self.rows.push(Row {
+                        text: format!("     {}", crate::todo_line(todo)),
+                        target: None,
+                    });
+                }
             }
             if phase == "plan_review" {
                 for (i, sl) in m["slices"].as_array().into_iter().flatten().enumerate() {

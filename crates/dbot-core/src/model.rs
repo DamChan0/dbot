@@ -156,6 +156,8 @@ pub struct WorkerResult {
     pub ui_change: bool,
     #[serde(default, skip_serializing_if = "SmallVec::is_empty")]
     pub failed_slices: SmallVec<[u16; 4]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub todos_done: Vec<u32>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -174,6 +176,7 @@ impl WorkerResult {
             slices: None,
             ui_change: false,
             failed_slices: SmallVec::new(),
+            todos_done: Vec::new(),
         }
     }
 }
