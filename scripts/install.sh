@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if ((EUID == 0)); then
+    printf '%s\n' 'Run without sudo as your regular user. The AppImage and chmod +x need no sudo.' >&2
+    exit 1
+fi
+
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 bin=$HOME/.local/bin
 config=${XDG_CONFIG_HOME:-$HOME/.config}

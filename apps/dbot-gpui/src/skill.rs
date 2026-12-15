@@ -266,16 +266,20 @@ impl Dbot {
             "herdr_mod" => "herdr-app 모드",
             other => other,
         };
-        let suffix = match (target.available, target.reason.as_deref()) {
-            (_, Some("herdr not found")) => " · herdr 없음",
-            (_, Some("herdr-app mods directory not found")) => " · mods 폴더 없음",
-            (false, _) => " · skills 폴더 없음",
-            _ => "",
+        let reason = match target.reason.as_deref() {
+            Some("herdr not found") => Some("herdr 없음"),
+            Some("herdr-app mods directory not found") => Some("mods 폴더 없음"),
+            reason => reason,
+        };
+        let label = target.status.label();
+        let row = match reason {
+            Some(reason) => format!("{name} · {label} ({reason})"),
+            None => format!("{name} · {label}"),
         };
         div()
             .flex()
             .flex_col()
-            .child(format!("{name} · {}{suffix}", target.status.label()))
+            .child(row)
             .child(
                 div()
                     .text_xs()

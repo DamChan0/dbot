@@ -204,6 +204,24 @@ fn force_replaces_foreign_targets_without_touching_their_content() {
 }
 
 #[test]
+fn absent_skills_parent_is_skipped_but_unlinked_existing_parent_is_missing() {
+    let home = Home::new();
+    fs::remove_dir(home.path(".claude/skills")).unwrap();
+    for action in ["status", "install", "uninstall"] {
+        let report = home.run(&[action]);
+        let claude = &report["targets"][1];
+        assert_eq!(claude["available"], false);
+        assert_eq!(claude["status"], "skipped");
+        assert_eq!(claude["reason"], "~/.claude not found");
+        assert!(!home.path(".claude/skills").exists());
+        if action != "install" {
+            assert_eq!(report["targets"][0]["status"], "missing");
+            assert!(report["targets"][0]["reason"].is_null());
+        }
+    }
+}
+
+#[test]
 fn old_version_and_changed_content_are_updated_but_missing_parents_are_not_created() {
     let home = Home::new();
     fs::remove_dir(home.path(".claude/skills")).unwrap();

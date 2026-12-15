@@ -96,6 +96,9 @@ async function install(args) {
     console.log(usage);
     return;
   }
+  if (process.geteuid?.() === 0) {
+    throw new Error('Run without sudo as your regular user. The AppImage and chmod +x need no sudo.');
+  }
   const uninstall = args.includes('--uninstall');
   const source = args.includes('--from-source');
   if (args.some(flag => !installFlags.includes(flag) && flag !== '--from-source') ||

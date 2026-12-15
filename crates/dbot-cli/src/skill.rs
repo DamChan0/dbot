@@ -49,6 +49,16 @@ enum Action {
 
 impl Skill {
     pub fn run(self, data: &Path) -> ExitCode {
+        // SAFETY: geteuid has no arguments or memory preconditions.
+        self.run_as(data, unsafe { libc::geteuid() })
+    }
+
+    fn run_as(self, data: &Path, euid: libc::uid_t) -> ExitCode {
+        if euid == 0 && !matches!(self.action, Action::Status) {
+            return crate::fail(
+                "skill: run without sudo as your regular user. The AppImage and chmod +x need no sudo.",
+            );
+        }
         let Some(home) = std::env::var_os("HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
@@ -98,13 +108,12 @@ impl Skill {
                     .iter()
                     .flat_map(|key| report[key].as_array().into_iter().flatten())
                 {
-                    println!(
-                        "{}: {}",
-                        row["path"].as_str().unwrap_or_default(),
-                        row["status"].as_str().unwrap_or_default()
-                    );
+                    let path = row["path"].as_str().unwrap_or_default();
+                    let status = row["status"].as_str().unwrap_or_default();
                     if let Some(reason) = row["reason"].as_str() {
-                        println!("  {reason}");
+                        println!("{path}: {status} ({reason})");
+                    } else {
+                        println!("{path}: {status}");
                     }
                     if let Some(backup) = row["backup"].as_str() {
                         println!("  backup: {backup}");
@@ -255,17 +264,24 @@ impl Bundle {
         let targets = self
             .targets
             .iter()
-            .map(|target| {
-                let status = match target.points_to(&self.location)? {
-                    Some(true) => payload,
-                    Some(false) => Status::Conflict,
-                    None => Status::Missing,
+            .zip(TARGETS)
+            .map(|(target, (_, dir))| {
+                let available = target.parent().is_dir();
+                let status = if available {
+                    match target.points_to(&self.location)? {
+                        Some(true) => payload,
+                        Some(false) => Status::Conflict,
+                        None => Status::Missing,
+                    }
+                } else {
+                    Status::Skipped
                 };
                 Ok(json!({
                     "id": target.id,
                     "path": target.path.to_string_lossy(),
                     "status": status.name(),
-                    "available": target.parent().is_dir(),
+                    "available": available,
+                    "reason": (!available).then(|| format!("~/{dir} not found")),
                     "backup": target.backup.as_ref().map(|p| p.to_string_lossy()),
                 }))
             })
@@ -396,6 +412,26 @@ fn version(files: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_cannot_install_or_uninstall_the_skill() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("dbot");
+        for action in [Action::Install { force: true }, Action::Uninstall] {
+            assert_ne!(
+                Skill {
+                    json: false,
+                    action
+                }
+                .run_as(&data, 0),
+                ExitCode::SUCCESS
+            );
+            assert!(
+                !data.exists(),
+                "root skill command created the data directory"
+            );
+        }
+    }
 
     #[test]
     fn foreign_payload_is_never_replaced_and_a_previous_version_is_outdated() {

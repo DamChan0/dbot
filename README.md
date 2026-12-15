@@ -155,6 +155,7 @@ Built-in worker commands: `omp --auto-approve`, `claude --dangerously-skip-permi
 
 ## Troubleshooting
 
+- **Installer refused to run as root:** run it as your regular desktop user, without `sudo`. For the AppImage, run `chmod +x ./Dbot-<version>-x86_64.AppImage` then `./Dbot-<version>-x86_64.AppImage dbot skill install`. Neither command needs `sudo`. An agent whose skills folder does not exist shows `skipped`; an existing skills folder without a Dbot link shows `missing`.
 - **`omp` or `hc` not found in service PATH:** launch the installer from a shell that finds the command. It records the directories of `omp`, `claude`, `codex`, and `hc` in the service PATH.
 - **Socket missing:** check `systemctl --user status dbotd` and `journalctl --user -u dbotd`. Socket: `$XDG_RUNTIME_DIR/dbot.sock`, falling back to `$XDG_STATE_HOME/dbot/dbot.sock` (default `~/.local/state/dbot/dbot.sock`). GUI and daemon must use the same environment.
 - **429 / rate limit:** check `dbot usage`; in desktop session settings choose a model with headroom. The change applies to new worker sessions, not existing named workers.
