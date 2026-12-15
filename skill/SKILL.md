@@ -1,42 +1,54 @@
 ---
 name: dbot
-description: Delegate coding tasks through Dbot. Use for one-off tasks, parallel runs, follow-ups with named workers, or full missions that need a reviewed plan and QA.
+description: Delegate or 위임 coding work with Dbot. Use for parallel workers, Dbot missions, a follow-up to a named worker, or asking another model family to review.
 ---
 
 # Delegate with Dbot
 
-Use `dbot run` for a concrete task. Specify the scope, files, acceptance checks and working directory. Use `dbot mission create` when a planner should split the work and you need plan approval and QA with rework.
+- **`run`** — one scoped task. Blocks for the result unless detached. Use separate runs for independent slices.
+- **`mission`** — an outcome that needs planning, approval, parallel implementation, and QA/rework.
+- **`chat`** — a conversation with a workspace lead (BOT), including asking it to create a mission. Use the desktop chat when you want to watch the graph or inspect workers.
+
+Before heavy work, check usage and choose an `--agent` and `--model` with headroom. Use explicit model selection if the CLI's default or configured difficulty route will not do.
 
 ```sh
-dbot run "Fix the parser; run the parser tests" --cwd /repo --json
-dbot run @worker-spec.md --cwd /repo --file /tmp/design.png --agent omp --difficulty moderate --qa
-dbot run "Implement the CLI" --cwd /repo --worker cli --worktree new
-dbot run "Address the review findings" --cwd /repo --worker cli
+dbot usage
+dbot run 'Write hello.txt containing hi; report the path' --cwd "$root/demo"
+```
+
+Use the working folder in place of `$root/demo`. Write each task as a self-contained spec: objective, allowed files and exclusions, dependencies, acceptance checks, and the evidence to return. For long specs, supply `@spec.md` as the task argument. Workers must not push, SSH, deploy, or publish. If external work is required, return a blocker naming the command, target, and reason. Real workers run with approval prompts disabled; inspect the diff and run the relevant checks before integrating it.
+
+## Parallel runs
+
+Start independent tasks with `--detach`, then join once. Use isolated folders or distinct worktrees when edits may collide. `--worktree new` creates a branch/worktree from `HEAD`; Dbot does not merge it for you.
+
+```sh
+a=$(dbot run 'Implement A' --cwd "$root/a" --detach)
+b=$(dbot run 'Implement B' --cwd "$root/b" --detach)
+c=$(dbot run 'Implement C' --cwd "$root/c" --detach)
+dbot wait --all
+```
+
+Never poll in loops. `--all` waits for the solo runs still unsettled when the request is made; pass explicit IDs when you also need already-settled results. `run`/`wait` exit 0 on success, 1 on failure, and 2 on a blocker or cancellation. Read each result before acting on it.
+
+## Follow-up and review
+
+```sh
+dbot run 'Write hello.txt; remember the file name' --cwd "$root/demo" --worker parser
 dbot workers
+dbot run 'Review parser error handling; report findings, do not edit' --cwd "$root/demo" --agent codex
 ```
 
-Each named worker keeps its conversation and working directory; follow-ups queue. Use different names and `--worktree new` for workers that must edit in isolation. Follow-ups use the original `--cwd` and omit `--worktree`. `--model` overrides a configured difficulty route. `--workspace w0` groups the run with the workspace and supplies its default cwd.
+For the next turn, repeat `--worker parser` with the new prompt and original `--cwd`; omit `--worktree`. A named worker retains its conversation, folder, agent and model; follow-ups queue. Use `--agent codex` for an independent review of omp or Claude work; choose another family for Codex-authored work. Include the expected checks and ask for concrete findings without edits.
 
-## Parallel work and dependencies
+## Coordinate and recover
 
-```sh
-a=$(dbot run "Implement A" --cwd /repo --detach)
-b=$(dbot run "Implement B" --cwd /repo --detach)
-c=$(dbot run "Validate A and B" --cwd /repo --after "$a" --after "$b" --detach)
-dbot wait --all --json
-# Or wait for these IDs only, including any that already finished:
-dbot wait "$a" "$b" "$c" --json
-```
+- Use `dbot status` to find mission/run IDs, task IDs, and pending asks. They are not interchangeable.
+- `dbot send TASK 'Inspect this screenshot' --file PATH` sends a regular file to a **running** task. Repeat `--file` for multiple files and use absolute paths. A print-mode worker reads its inbox between steps.
+- Inside a worker, `dbot ask 'Use tabs or spaces?'` blocks and prints the response. From outside, use `dbot answer TASK 'Use spaces'` with the task ID from status.
+- Inspect a mission's plan and get approval before `dbot approve MISSION`. Use `dbot reject MISSION 'Keep the regression test in scope'` when it needs changes.
+- Use `dbot retry TASK` to retry a failed, blocked, or stalled task. `dbot cancel ID` stops a mission or solo run. Prefer fixing the cause before retrying.
 
-`--detach` prints only the ID. `wait` blocks without polling; `--all` takes the presently unsettled solo runs. Run/wait exit 0 on success, 1 for failure, 2 for blocked or cancelled. Read every result before acting on it.
+[CLI reference](references/cli-reference.md) · [Worker result, ask and inbox contract](references/result-contract.md)
 
-## Communicate and supervise
-
-- `dbot status --json`: run, task and session IDs, pending questions and results.
-- Inside a worker, `dbot ask "question"` waits and prints the answer. The coordinator replies with `dbot answer <task> "answer"`.
-- `dbot send <task> "message" --file /absolute/path`: send text and files to a running worker; repeat `--file` as needed. Print-mode workers check their inbox between steps.
-- `dbot retry <task>` starts another attempt; `dbot cancel <id>` stops the run. `dbot tail <session>` reads recent PTY output.
-- `dbot usage [--refresh]` checks provider usage.
-- For full missions, inspect the proposed plan and get authorization before `dbot approve <id>`; `dbot reject <id> "reason"` sends it back for revision.
-
-Workers must not push, SSH, deploy, or publish. If any is required, report `blocked` with the exact command and reason. The prompt is not a sandbox: delegate only in a trusted working directory and inspect the resulting diff.
+[Executed fake-mode examples](../docs/examples.md) · [Desktop guide](../docs/gui.md) · [Install and configuration](../README.md)
