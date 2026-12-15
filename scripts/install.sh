@@ -14,17 +14,18 @@ state=${XDG_STATE_HOME:-$HOME/.local/state}
 unit=$config/systemd/user/dbotd.service
 icon=$data/icons/hicolor/128x128/apps/dbot.png
 desktop=$data/applications/dbot.desktop
-service=true gui=true uninstall=false purge=false prebuilt=
+service=true gui=true uninstall=false purge=false prebuilt= yes=false service_set=false gui_set=false
 usage() {
-    printf 'Usage: %s [--no-gui] [--no-service] [--prebuilt DIR | --uninstall [--purge]]\n' "$0" >&2
+    printf 'Usage: %s [--yes] [--no-gui] [--no-service] [--prebuilt DIR | --uninstall [--purge]]\n' "$0" >&2
     exit 2
 }
 while (($#)); do
     arg=$1
     shift
     case $arg in
-        --no-service) service=false ;;
-        --no-gui) gui=false ;;
+        --no-service) service=false service_set=true ;;
+        --no-gui) gui=false gui_set=true ;;
+        --yes | -y) yes=true ;;
         --uninstall) uninstall=true ;;
         --purge) purge=true ;;
         --prebuilt)
@@ -53,6 +54,21 @@ if $uninstall; then
     if $purge; then rm -rf -- "$config/dbot" "$data/dbot" "$state/dbot"; fi
     exit 0
 fi
+
+# Ask what to install only on a terminal; --yes (or no terminal) takes every default.
+ask() {
+    local reply
+    read -r -p "$1 [Y/n] " reply || reply=n
+    [[ ${reply,,} != n* ]]
+}
+interactive=false
+if ! $yes && [[ -t 0 && -t 1 ]]; then interactive=true; fi
+if $interactive; then
+    $service_set || ask 'Install and start the dbotd systemd user service?' || service=false
+    $gui_set || ask 'Install the desktop app (dbot-gui and its launcher entry)?' || gui=false
+fi
+skill_args=()
+if ! $interactive; then skill_args=(--yes); fi
 
 if [[ -n $prebuilt ]]; then
     binaries=$prebuilt/bin
@@ -117,7 +133,7 @@ Categories=Development;
 Terminal=false
 DESKTOP
 fi
-"$bin/dbot" skill install
+"$bin/dbot" skill install "${skill_args[@]}"
 
 if $service; then
     service_path=$bin:/usr/local/bin:/usr/bin:/bin

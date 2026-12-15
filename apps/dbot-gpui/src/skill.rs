@@ -1,6 +1,7 @@
-use std::process::Stdio;
+use std::{collections::BTreeSet, process::Stdio};
 
-use gpui::{Context, IntoElement, div, prelude::*, px, rgb};
+use gpui::{Context, IntoElement, SharedString, div, prelude::*, px, rgb};
+use gpui_component::{Disableable, checkbox::Checkbox};
 use serde::Deserialize;
 
 use crate::{ACCENT, BORDER, Dbot, MUTED, SURFACE, button, runtime};
@@ -42,6 +43,13 @@ struct Target {
 }
 
 #[derive(Deserialize)]
+struct Allowlist {
+    path: String,
+    status: String,
+    backup: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Report {
     location: String,
     version: String,
@@ -52,6 +60,8 @@ struct Report {
     integrations: Vec<Target>,
     #[serde(default)]
     integrations_update: bool,
+    #[serde(default)]
+    allowlist: Vec<Allowlist>,
 }
 
 #[derive(Default)]
@@ -61,27 +71,82 @@ pub struct Panel {
     confirm: bool,
     report: Option<Report>,
     error: Option<String>,
+    /// Checked install choices: harness ids, `herdr`, `omp_allowlist`.
+    picks: BTreeSet<String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Action {
     Status,
-    Install,
+    Install(Vec<String>),
     Force,
     Uninstall,
 }
 
+const HARNESSES: [(&str, &str); 7] = [
+    ("claude", "Claude Code"),
+    ("omp", "OMP"),
+    ("codex", "Codex"),
+    ("pi", "Pi"),
+    ("gemini", "Gemini CLI"),
+    ("cursor", "Cursor"),
+    ("agents", "Shared ~/.agents/skills"),
+];
+const HERDR: &str = "herdr";
+const ALLOWLIST: &str = "omp_allowlist";
+
+/// Same defaults as the CLI picker.
+fn default_picks(report: &Report) -> BTreeSet<String> {
+    let mut picks: BTreeSet<String> = report
+        .targets
+        .iter()
+        .filter(|t| t.available)
+        .map(|t| t.id.clone())
+        .collect();
+    if report.integrations.iter().any(|t| t.available) {
+        picks.insert(HERDR.into());
+    }
+    if report.allowlist.iter().any(|a| a.status == "not listed") {
+        picks.insert(ALLOWLIST.into());
+    }
+    picks
+}
+
+/// Extra `dbot skill install` args for the checked set; `None` when no target is checked.
+fn install_args(picks: &BTreeSet<String>) -> Option<Vec<String>> {
+    let only: Vec<&str> = HARNESSES
+        .iter()
+        .map(|(id, _)| *id)
+        .chain([HERDR])
+        .filter(|id| picks.contains(*id))
+        .collect();
+    if only.is_empty() {
+        return None;
+    }
+    let mut args = vec!["--only".to_owned(), only.join(",")];
+    if !picks.contains(ALLOWLIST) {
+        args.push("--no-omp-allowlist".into());
+    }
+    Some(args)
+}
+
 impl Action {
-    fn call(self) -> Result<Report, String> {
+    fn call(&self) -> Result<Report, String> {
         let command = match self {
             Self::Status => "status",
-            Self::Install | Self::Force => "install",
+            Self::Install(_) | Self::Force => "install",
             Self::Uninstall => "uninstall",
         };
         let mut dbot = runtime::dbot_command().map_err(|e| e.to_string())?;
         dbot.args(["skill", command, "--json"]).stdin(Stdio::null());
-        if matches!(self, Self::Force) {
-            dbot.arg("--force");
+        match &self {
+            Self::Force => {
+                dbot.arg("--force");
+            }
+            Self::Install(args) => {
+                dbot.args(args);
+            }
+            _ => {}
         }
         let result = dbot.output().map_err(|e| e.to_string())?;
         if !result.status.success() {
@@ -124,9 +189,13 @@ impl Dbot {
             let _ = view.update(cx, |view, cx| {
                 view.skill.busy = false;
                 match result {
-                    Ok(report) => view.skill.report = Some(report),
+                    Ok(report) => {
+                        view.skill.picks = default_picks(&report);
+                        view.skill.report = Some(report);
+                    }
                     Err(error) => {
                         if let Some(report) = status {
+                            view.skill.picks = default_picks(&report);
                             view.skill.report = Some(report);
                         }
                         view.skill.error = Some(error);
@@ -186,6 +255,12 @@ impl Dbot {
         let update = report.payload == Status::Outdated
             || report.integrations_update
             || targets.clone().any(|t| t.status == Status::Outdated);
+        let installable = report.payload == Status::Missing
+            || update
+            || targets
+                .clone()
+                .any(|t| t.available && t.status == Status::Missing)
+            || report.allowlist.iter().any(|a| a.status == "not listed");
         div()
             .flex()
             .flex_col()
@@ -193,7 +268,7 @@ impl Dbot {
             .child(
                 div()
                     .id("skill-targets")
-                    .max_h(px(475.))
+                    .max_h(px(300.))
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
@@ -206,7 +281,8 @@ impl Dbot {
                     )
                     .when(!report.integrations.is_empty(), |list| {
                         list.child(Self::skill_group("Herdr", &report.integrations))
-                    }),
+                    })
+                    .children(report.allowlist.iter().map(Self::skill_allowlist)),
             )
             .when(report.payload == Status::Outdated, |p| {
                 p.child(div().text_sm().text_color(rgb(ACCENT)).child(format!(
@@ -221,24 +297,25 @@ impl Dbot {
                     report.location
                 )))
             })
+            .when(
+                installable && !self.skill.busy && self.skill.error.is_none(),
+                |p| p.child(self.skill_picker(report, cx)),
+            )
             .when(!self.skill.busy && self.skill.error.is_none(), |p| {
                 p.child(
                     div()
                         .flex()
                         .gap_2()
-                        .when(
-                            report.payload == Status::Missing
-                                || update
-                                || targets
-                                    .clone()
-                                    .any(|t| t.available && t.status == Status::Missing),
-                            |row| {
-                                let label = if update { "업데이트" } else { "설치" };
-                                row.child(button("install-skill", label).on_click(
-                                    cx.listener(|v, _, _, cx| v.skill_action(Action::Install, cx)),
-                                ))
-                            },
-                        )
+                        .when(installable, |row| {
+                            let label = if update { "업데이트" } else { "설치" };
+                            row.child(button("install-skill", label).on_click(cx.listener(
+                                |v, _, _, cx| {
+                                    if let Some(args) = install_args(&v.skill.picks) {
+                                        v.skill_action(Action::Install(args), cx);
+                                    }
+                                },
+                            )))
+                        })
                         .when(
                             managed
                                 || report
@@ -278,6 +355,63 @@ impl Dbot {
                             ))),
                     )
                 })
+            })
+    }
+
+    fn skill_picker(&self, report: &Report, cx: &mut Context<Self>) -> impl IntoElement {
+        let available = |id: &str| report.targets.iter().any(|t| t.id == id && t.available);
+        let herdr = report.integrations.iter().any(|t| t.available);
+        let allowlist = report.allowlist.iter().any(|a| a.status != "no allowlist");
+        let rows = HARNESSES
+            .iter()
+            .map(|&(id, name)| (id, name, available(id)))
+            .chain([(HERDR, "herdr 연동", herdr)])
+            .chain(allowlist.then_some((ALLOWLIST, "OMP skills.includeSkills에 dbot 추가", true)));
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(rows.map(|(id, name, enabled)| {
+                Checkbox::new(SharedString::from(format!("pick-{id}")))
+                    .label(name)
+                    .checked(self.skill.picks.contains(id))
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |v, checked: &bool, _, cx| {
+                        if *checked {
+                            v.skill.picks.insert(id.into());
+                        } else {
+                            v.skill.picks.remove(id);
+                        }
+                        cx.notify();
+                    }))
+            }))
+    }
+
+    fn skill_allowlist(row: &Allowlist) -> impl IntoElement {
+        let label = match row.status.as_str() {
+            "allowed" => "등록됨",
+            "not listed" => "미등록",
+            "no allowlist" => "allowlist 없음",
+            other => other,
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .flex_col()
+            .child(format!("OMP allowlist · {label}"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(row.path.clone()),
+            )
+            .when_some(row.backup.as_ref(), |p, path| {
+                p.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(format!("백업: {path}")),
+                )
             })
     }
 
@@ -338,5 +472,26 @@ impl Dbot {
                         .child(format!("백업: {path}")),
                 )
             })
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(ids: &[&str]) -> BTreeSet<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn args_follow_checked_set() {
+        assert_eq!(
+            install_args(&set(&["pi", "claude", "herdr", "omp_allowlist"])).unwrap(),
+            ["--only", "claude,pi,herdr"]
+        );
+        assert_eq!(
+            install_args(&set(&["omp"])).unwrap(),
+            ["--only", "omp", "--no-omp-allowlist"]
+        );
+        assert!(install_args(&set(&["omp_allowlist"])).is_none());
     }
 }

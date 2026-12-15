@@ -98,6 +98,18 @@ pub(super) fn prompt(location: &Path) -> String {
 }
 
 impl AgentTarget {
+    pub(super) fn id(&self) -> &'static str {
+        self.target.id
+    }
+
+    pub(super) fn available(&self) -> bool {
+        self.available
+    }
+
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn new(
         id: &'static str,
         harness: &'static str,

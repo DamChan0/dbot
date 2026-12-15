@@ -342,9 +342,13 @@ Install or update the bundled skill, agent skills and commands, and Herdr integr
 Usage: dbot skill install [OPTIONS]
 
 Options:
-      --force  Replace conflicting entries, moving them to backups first
-      --json   Print machine-readable installation status
-  -h, --help   Print help
+      --force             Replace conflicting entries, moving them to backups first
+      --json              Print machine-readable installation status
+  -y, --yes               Install all defaults without asking (agents and CI: always pass this)
+      --only <LIST>       Install only these: claude, omp, codex, pi, gemini, cursor, agents, herdr
+      --skip <LIST>       Install everything except these (same names as --only)
+      --no-omp-allowlist  Do not add dbot to OMP's skills.includeSkills
+  -h, --help              Print help
 ```
 
 ## `dbot skill uninstall --help`

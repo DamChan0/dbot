@@ -8,7 +8,7 @@ Launch **Dbot** from the application menu or run `dbot-gui`. The lower-left stat
 
 ## Install the agent skill
 
-Open **에이전트 스킬** in the left rail, then click **설치**. Rows are grouped by harness and distinguish skill links from slash commands. Missing agent configurations are skipped; existing configurations can get new `skills` or `commands` folders. Scroll the list to see all agents. Choose **업데이트** for an available update or **제거** to remove only managed files. A conflicting file, directory, or link stays in place unless you confirm **덮어쓰기**; the previous entry is backed up and its path is shown.
+Open **에이전트 스킬** in the left rail, tick the agents and options to set up (detected agents are pre-checked; unavailable ones are greyed out; options are herdr integration and adding dbot to OMP `skills.includeSkills`), then click **설치**. Rows are grouped by harness and distinguish skill links from slash commands, and the OMP allowlist has its own row. Missing agent configurations are skipped; existing configurations can get new `skills` or `commands` folders. Scroll the list to see all agents. Choose **업데이트** for an available update or **제거** to remove only managed files. A conflicting file, directory, or link stays in place unless you confirm **덮어쓰기**; the previous entry is backed up and its path is shown.
 
 The same button also sets up **Herdr 플러그인** (the terminal mission board) and **herdr-app 모드** (the desktop mission panel). The plugin needs `herdr` on `PATH`; the mod needs the Herdr app's `mods` directory. Both work with Dbot's default PTY backend: Enter in the terminal board or selecting a task in the desktop panel shows its recent output. To attach to a Herdr terminal, opt in to `backend = "herdr"`.
 

@@ -53,11 +53,27 @@ The installer puts `dbot`, `dbotd`, and `dbot-gui` in `~/.local/bin`, installs t
 
 Use `npx github:DamChan0/dbot --uninstall` to remove the installed files, service, skill, and owned links. State and configuration remain unless you add `--purge`, which also deletes Dbot's managed worktrees. Pass `--no-gui` for CLI only or `--no-service` to skip systemd.
 
+### Choosing what to install
+
+On a terminal, `npx github:DamChan0/dbot`, `./scripts/install.sh` and `dbot skill install` ask what to install: the systemd service and desktop launcher (installer scripts only), then a numbered checklist of the agent harnesses found on the machine (Claude Code, OMP, Codex, Pi, Gemini CLI, Cursor, shared `~/.agents/skills`; all preselected, absent ones greyed out) and options: Herdr integration, adding `dbot` to OMP's `skills.includeSkills` (the file is backed up first, only one list item is inserted, comments stay), and the default worker agent for `dbot run` (omp, or claude/codex when on `PATH`; written to `~/.config/dbot/config.toml` only if that file does not exist). Type numbers to toggle, press Enter for a summary, then confirm.
+
+Agents, CI and scripts take every default without asking:
+
+```sh
+dbot skill install --yes                      # all defaults
+dbot skill install --only claude,omp          # just these harnesses (herdr is a name too)
+dbot skill install --skip cursor,herdr        # everything except these
+dbot skill install --yes --no-omp-allowlist   # leave ~/.omp/agent/config.yml alone
+npx github:DamChan0/dbot --yes                # installer without prompts (implied when not on a terminal)
+```
+
+`--json`, `--only`, `--skip`, `--no-omp-allowlist` and a non-terminal stdin or stdout also skip the picker. `dbot skill status` shows the OMP allowlist as its own row: `allowed`, `not listed` or `no allowlist`.
+
 If the binary release is unavailable, npm builds from source. Use `--from-source` to require a build, or run `./scripts/install.sh` from a checkout. This path needs Rust 1.96+, Cargo, and a native toolchain. The installer prints the exact Debian/Ubuntu, Fedora, and Arch development packages needed to build the desktop. The prebuilt desktop needs a Vulkan driver, `libvulkan1`, `libxkbcommon-x11-0`, and the XDG portal for its file chooser. Install the agents separately for real work.
 
 Prebuilt Linux x86_64: download `Dbot-<version>-x86_64.AppImage` from [Releases](https://github.com/DamChan0/dbot/releases), `chmod +x` it and run it to open the desktop app. `./Dbot-….AppImage dbot <args>` runs the CLI and `… dbotd` runs the engine. The system needs `libvulkan1` and `libxkbcommon-x11-0`. To build the AppImage yourself, run `scripts/build-appimage.sh`; it needs `appimagetool` on `PATH` or `APPIMAGETOOL=/path`.
 
-To install only the bundled skill from the AppImage, open **에이전트 스킬 → 설치**, or run `./Dbot-….AppImage dbot skill install`. For an extracted release tarball, run `./bin/dbot skill install`. The payload lives in `$XDG_DATA_HOME/dbot/skill` (default `~/.local/share/dbot/skill`). The installer creates the needed skill or command folders only for existing agent configurations.
+To install only the bundled skill from the AppImage, open **에이전트 스킬** (tick the agents and options, then **설치**), or run `./Dbot-….AppImage dbot skill install`. For an extracted release tarball, run `./bin/dbot skill install`. The payload lives in `$XDG_DATA_HOME/dbot/skill` (default `~/.local/share/dbot/skill`). The installer creates the needed skill or command folders only for existing agent configurations.
 
 | Agent | Install target | Invoke |
 |---|---|---|

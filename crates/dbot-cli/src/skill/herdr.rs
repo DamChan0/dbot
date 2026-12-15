@@ -56,6 +56,11 @@ impl Herdr {
         }
     }
 
+    /// herdr is installed, or its desktop app has a mods directory.
+    pub(super) fn detected(&self) -> bool {
+        super::on_path("herdr") || self.app_mod.parent().is_dir()
+    }
+
     pub(super) fn apply(&mut self, action: Action) -> io::Result<(Value, bool)> {
         let plugin = self.root.join(PLUGIN_DIR);
         let module = self.root.join(MOD_DIR);

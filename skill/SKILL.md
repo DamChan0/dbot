@@ -9,7 +9,7 @@ If `dbot` is not installed, use `npx github:DamChan0/dbot` (no GitHub login requ
 
 In Claude Code or OMP, type `/dbot <task>` to load this skill and forward the task. In other agents, select the `dbot` skill by name.
 
-If you installed this skill by copying or linking `skill/`, run `dbot skill install` once. It is idempotent and wires the agent commands, Herdr plugin, and desktop mod when available. Check `dbot skill status`; leave conflicts in place unless the user approves replacing them.
+If you installed this skill by copying or linking `skill/`, run `dbot skill install --yes` once; never run it without `--yes` from an agent, because on a terminal it opens an interactive picker. It is idempotent and wires the agent commands, Herdr plugin, desktop mod, and OMP `includeSkills` entry when available. Check `dbot skill status`; leave conflicts in place unless the user approves replacing them.
 
 - **`run`** — one scoped task. Blocks for the result unless detached. Use separate runs for independent slices.
 - **`mission`** — an outcome that needs planning, approval, parallel implementation, and QA/rework.

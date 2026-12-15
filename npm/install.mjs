@@ -15,8 +15,8 @@ const repo = 'DamChan0/dbot';
 const api = `https://api.github.com/repos/${repo}/releases`;
 const archiveName = `dbot-${version}-linux-x64.tar.gz`;
 const tag = `v${version}`;
-const installFlags = ['--no-gui', '--no-service', '--uninstall', '--purge'];
-const usage = 'Usage: dbot-install [--no-gui] [--no-service] [--from-source | --uninstall [--purge]]';
+const installFlags = ['--yes', '--no-gui', '--no-service', '--uninstall', '--purge'];
+const usage = 'Usage: dbot-install [--yes] [--no-gui] [--no-service] [--from-source | --uninstall [--purge]]';
 
 function run(command, args, stdio = 'inherit') {
   const child = spawnSync(command, args, { stdio });
@@ -90,6 +90,10 @@ async function install(args) {
   }
   const script = join(root, 'scripts', 'install.sh');
   const flags = args.filter(flag => flag !== '--from-source');
+  // install.sh asks only on a terminal; anything else takes the defaults.
+  if (!uninstall && !flags.includes('--yes') && !(process.stdin.isTTY && process.stdout.isTTY)) {
+    flags.push('--yes');
+  }
   if (uninstall || source || process.platform !== 'linux' || process.arch !== 'x64') {
     run('bash', [script, ...flags]);
     return;

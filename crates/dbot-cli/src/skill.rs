@@ -1,6 +1,6 @@
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -9,7 +9,9 @@ use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 
 mod agents;
+mod allowlist;
 mod herdr;
+mod picker;
 
 const FILES: &[(&str, &str)] = &[
     ("SKILL.md", include_str!("../../../skill/SKILL.md")),
@@ -29,31 +31,108 @@ pub struct Skill {
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
-    action: Action,
+    command: Command,
 }
 
-#[derive(Clone, Copy, Subcommand)]
-enum Action {
+#[derive(Subcommand)]
+enum Command {
     /// Show the installed skill version, agent skills and commands, and Herdr integrations.
     Status,
     /// Install or update the bundled skill, agent skills and commands, and Herdr integrations.
-    Install {
-        /// Replace conflicting entries, moving them to backups first.
-        #[arg(long)]
-        force: bool,
-    },
+    Install(InstallOpts),
     /// Remove the bundled skill and its managed agent and Herdr entries.
     Uninstall,
 }
 
-impl Skill {
-    pub fn run(self, data: &Path) -> ExitCode {
-        // SAFETY: geteuid has no arguments or memory preconditions.
-        self.run_as(data, unsafe { libc::geteuid() })
+#[derive(Args, Default)]
+struct InstallOpts {
+    /// Replace conflicting entries, moving them to backups first.
+    #[arg(long)]
+    force: bool,
+    /// Install all defaults without asking (agents and CI: always pass this).
+    #[arg(short, long)]
+    yes: bool,
+    /// Install only these: claude, omp, codex, pi, gemini, cursor, agents, herdr.
+    #[arg(long, value_delimiter = ',', value_name = "LIST")]
+    only: Vec<String>,
+    /// Install everything except these (same names as --only).
+    #[arg(long, value_delimiter = ',', value_name = "LIST")]
+    skip: Vec<String>,
+    /// Do not add dbot to OMP's skills.includeSkills.
+    #[arg(long)]
+    no_omp_allowlist: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Status,
+    Install { force: bool },
+    Uninstall,
+}
+
+/// What an install touches. The default (nothing off) is every detected target.
+#[derive(Default)]
+struct Selection {
+    /// Ids left out: harness ids from `agents::discover` and `herdr`.
+    off: Vec<String>,
+    allowlist: bool,
+    /// Written to `config.toml` as `impl_agent` when it is absent.
+    agent: Option<String>,
+}
+
+impl Selection {
+    fn on(&self, id: &str) -> bool {
+        !self.off.iter().any(|o| o == id)
     }
 
-    fn run_as(self, data: &Path, euid: libc::uid_t) -> ExitCode {
-        if euid == 0 && !matches!(self.action, Action::Status) {
+    fn from_opts(opts: &InstallOpts) -> io::Result<Self> {
+        let known =
+            |name: &String| picker::HARNESSES.iter().any(|(id, _)| id == name) || name == "herdr";
+        if let Some(bad) = opts.only.iter().chain(&opts.skip).find(|n| !known(n)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "unknown name {bad:?} (use claude, omp, codex, pi, gemini, cursor, agents, herdr)"
+                ),
+            ));
+        }
+        let off: Vec<String> = picker::HARNESSES
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(["herdr"])
+            .filter(|id| {
+                opts.skip.iter().any(|s| s == id)
+                    || (!opts.only.is_empty() && !opts.only.iter().any(|o| o == id))
+            })
+            .map(str::to_owned)
+            .collect();
+        let omp = !off.iter().any(|o| o == "omp");
+        Ok(Self {
+            off,
+            allowlist: omp && !opts.no_omp_allowlist,
+            agent: None,
+        })
+    }
+}
+
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+}
+
+impl Skill {
+    pub fn run(self, data: &Path, config: &Path) -> ExitCode {
+        // SAFETY: geteuid has no arguments or memory preconditions.
+        self.run_as(data, config, unsafe { libc::geteuid() })
+    }
+
+    fn run_as(self, data: &Path, config: &Path, euid: libc::uid_t) -> ExitCode {
+        let (action, opts) = match self.command {
+            Command::Status => (Action::Status, InstallOpts::default()),
+            Command::Install(opts) => (Action::Install { force: opts.force }, opts),
+            Command::Uninstall => (Action::Uninstall, InstallOpts::default()),
+        };
+        if euid == 0 && !matches!(action, Action::Status) {
             return crate::fail(
                 "skill: run without sudo as your regular user. The AppImage and chmod +x need no sudo.",
             );
@@ -75,12 +154,26 @@ impl Skill {
             location,
             targets,
         };
+        let mut herdr = herdr::Herdr::new(data, &home);
+        let selection = if matches!(action, Action::Install { .. }) {
+            match choose(&opts, self.json, &bundle, &herdr) {
+                Ok(Some(selection)) => selection,
+                Ok(None) => {
+                    eprintln!("dbot: install cancelled, nothing changed");
+                    return ExitCode::FAILURE;
+                }
+                Err(err) => return crate::fail(format_args!("skill: {err}")),
+            }
+        } else {
+            Selection::default()
+        };
+        let installing = matches!(action, Action::Install { .. });
         let report = (|| {
             // Serialize writes across the skill, the integration bundle, and their links.
-            if matches!(self.action, Action::Install { .. }) {
+            if installing {
                 fs::create_dir_all(data)?;
             }
-            let lock = if matches!(self.action, Action::Status) {
+            let lock = if matches!(action, Action::Status) {
                 None
             } else {
                 optional(File::open(data))?
@@ -88,11 +181,35 @@ impl Skill {
             if let Some(lock) = &lock {
                 lock.lock()?;
             }
-            bundle.apply(data, &prompt, self.action)?;
+            bundle.apply(data, &prompt, action, &selection)?;
             let mut report = bundle.status(&home, &prompt)?;
-            let (integrations, update) = herdr::Herdr::new(data, &home).apply(self.action)?;
+            let herdr_action = if installing && !selection.on("herdr") {
+                Action::Status
+            } else {
+                action
+            };
+            let (integrations, update) = herdr.apply(herdr_action)?;
             report["integrations"] = integrations;
             report["integrations_update"] = json!(update);
+            let mut allowlist = Vec::new();
+            for path in bundle.omp_configs() {
+                let backup = if installing && selection.allowlist && selection.on("omp") {
+                    allowlist::add(&path)?
+                } else {
+                    None
+                };
+                allowlist.push(json!({
+                    "id": "omp_allowlist", "harness": "OMP allowlist", "path": path,
+                    "status": allowlist::state(&path)?.name(), "backup": backup,
+                }));
+            }
+            report["allowlist"] = json!(allowlist);
+            if let Some(agent) = selection.agent.as_deref().filter(|_| installing) {
+                report["default_agent"] = json!({
+                    "agent": agent, "path": config,
+                    "written": write_default_agent(config, agent)?,
+                });
+            }
             Ok::<_, io::Error>(report)
         })();
         match report {
@@ -104,7 +221,7 @@ impl Skill {
                     report["payload"].as_str().unwrap_or_default()
                 );
                 let mut previous = "";
-                for row in ["targets", "integrations"]
+                for row in ["targets", "integrations", "allowlist"]
                     .iter()
                     .flat_map(|key| report[key].as_array().into_iter().flatten())
                 {
@@ -124,10 +241,79 @@ impl Skill {
                         println!("    backup: {backup}");
                     }
                 }
+                if let Some(agent) = report["default_agent"].as_object() {
+                    let written = agent["written"].as_bool().unwrap_or(false);
+                    println!(
+                        "Default worker agent: {} ({})",
+                        agent["agent"].as_str().unwrap_or_default(),
+                        if written {
+                            "written to config.toml"
+                        } else {
+                            "config.toml exists, unchanged"
+                        },
+                    );
+                }
             }
             Err(err) => return crate::fail(format_args!("skill: {err}")),
         }
         ExitCode::SUCCESS
+    }
+}
+
+/// Interactive only on a terminal and when nothing was chosen by flags.
+fn choose(
+    opts: &InstallOpts,
+    json: bool,
+    bundle: &Bundle,
+    herdr: &herdr::Herdr,
+) -> io::Result<Option<Selection>> {
+    let explicit = !opts.only.is_empty() || !opts.skip.is_empty() || opts.no_omp_allowlist;
+    let (stdin, stdout) = (io::stdin(), io::stdout());
+    if opts.yes || json || explicit || !(stdin.is_terminal() && stdout.is_terminal()) {
+        return Selection::from_opts(opts).map(Some);
+    }
+    let detected = picker::HARNESSES
+        .iter()
+        .map(|(id, _)| *id)
+        .filter(|id| {
+            bundle
+                .targets
+                .iter()
+                .any(|t| t.id() == *id && t.available())
+        })
+        .collect();
+    let mut allowlist = false;
+    for path in bundle.omp_configs() {
+        allowlist |= allowlist::state(&path)? == allowlist::State::NotListed;
+    }
+    let menu = picker::Menu {
+        detected,
+        herdr: herdr.detected(),
+        allowlist,
+        agents: ["omp", "claude", "codex"]
+            .into_iter()
+            .filter(|a| *a == "omp" || on_path(a))
+            .collect(),
+    };
+    picker::run(&menu, &mut stdin.lock(), &mut stdout.lock())
+}
+
+/// A first-run default only: an existing `config.toml` is the user's.
+fn write_default_agent(config: &Path, agent: &str) -> io::Result<bool> {
+    if let Some(dir) = config.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(config)
+    {
+        Ok(mut file) => {
+            writeln!(file, "impl_agent = {agent:?}")?;
+            Ok(true)
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(err) => Err(err),
     }
 }
 
@@ -159,7 +345,25 @@ struct Bundle {
 }
 
 impl Bundle {
-    fn apply(&mut self, data: &Path, prompt: &str, action: Action) -> io::Result<()> {
+    /// The `config.yml` of every OMP agent directory that exists.
+    fn omp_configs(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = self
+            .targets
+            .iter()
+            .filter(|t| t.id() == "omp" && t.available())
+            .map(|t| t.root().join("config.yml"))
+            .collect();
+        paths.dedup();
+        paths
+    }
+
+    fn apply(
+        &mut self,
+        data: &Path,
+        prompt: &str,
+        action: Action,
+        selection: &Selection,
+    ) -> io::Result<()> {
         if matches!(action, Action::Status) {
             return Ok(());
         }
@@ -173,7 +377,7 @@ impl Bundle {
                 if payload != Status::Installed {
                     self.install_payload(data, payload == Status::Outdated)?;
                 }
-                for target in &mut self.targets {
+                for target in self.targets.iter_mut().filter(|t| selection.on(t.id())) {
                     target.apply(action, &self.location, prompt, Status::Installed)?;
                 }
             }
@@ -403,13 +607,19 @@ mod tests {
     fn root_cannot_install_or_uninstall_the_skill() {
         let temp = tempfile::tempdir().unwrap();
         let data = temp.path().join("dbot");
-        for action in [Action::Install { force: true }, Action::Uninstall] {
+        for command in [
+            Command::Install(InstallOpts {
+                force: true,
+                ..Default::default()
+            }),
+            Command::Uninstall,
+        ] {
             assert_ne!(
                 Skill {
                     json: false,
-                    action
+                    command
                 }
-                .run_as(&data, 0),
+                .run_as(&data, &temp.path().join("config.toml"), 0),
                 ExitCode::SUCCESS
             );
             assert!(
@@ -432,11 +642,12 @@ mod tests {
         let user_file = bundle.location.join("user.md");
         fs::write(&user_file, "foreign").unwrap();
         assert!(bundle.payload().unwrap().0 == Status::Conflict);
+        let all = Selection::default();
         bundle
-            .apply(root.path(), &prompt, Action::Install { force: true })
+            .apply(root.path(), &prompt, Action::Install { force: true }, &all)
             .unwrap();
         bundle
-            .apply(root.path(), &prompt, Action::Uninstall)
+            .apply(root.path(), &prompt, Action::Uninstall, &all)
             .unwrap();
         assert_eq!(
             bundle.status(root.path(), &prompt).unwrap()["payload"],

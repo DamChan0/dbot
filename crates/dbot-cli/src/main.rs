@@ -185,7 +185,7 @@ enum WsCmd {
 fn main() -> ExitCode {
     let paths = Paths::from_env();
     let req = match Cli::parse().cmd {
-        Cmd::Skill(skill) => return skill.run(&paths.data),
+        Cmd::Skill(skill) => return skill.run(&paths.data, &paths.config),
         Cmd::Run(run) => return run.execute(&paths),
         Cmd::Wait { ids, json, .. } => return solo::wait(&paths, &ids, json, false),
         Cmd::Workers { json } => return solo::workers(&paths, json),
