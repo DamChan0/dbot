@@ -423,8 +423,11 @@ impl Dbot {
                                         .unwrap_or_else(|e| e.to_string()),
                                 )
                                 .children(r.files.iter().map(|file| {
-                                    self.file_link(
-                                        self.paths.task_dir(m.id, t.id).join(file.as_ref()),
+                                    crate::media::file_link(
+                                        crate::media::FileOrigin::Task(
+                                            self.paths.task_dir(m.id, t.id),
+                                        ),
+                                        PathBuf::from(file.as_ref()),
                                         cx,
                                     )
                                 }))

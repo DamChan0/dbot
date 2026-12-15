@@ -1427,6 +1427,7 @@ dependencies = [
  "dbotd",
  "gpui",
  "gpui-component",
+ "image",
  "notify 9.0.0",
  "serde",
  "serde_json",

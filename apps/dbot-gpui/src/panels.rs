@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dbot_core::BackendKind;
@@ -7,7 +6,7 @@ use gpui::{Context, IntoElement, Window, div, prelude::*, px, rgb};
 use crate::{
     ACCENT, BORDER, Dbot, MUTED, SURFACE, button,
     engine::{self, Operation, Reply},
-    session::{add_unique, basename, path_options},
+    session::{add_unique, path_options},
 };
 
 impl Dbot {
@@ -64,14 +63,6 @@ impl Dbot {
             });
         })
         .detach();
-    }
-
-    pub fn file_link(&self, path: PathBuf, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        button(
-            gpui::ElementId::Name(path.to_string_lossy().into_owned().into()),
-            basename(&path),
-        )
-        .on_click(cx.listener(move |_, _, _, cx| cx.reveal_path(&path)))
     }
 
     pub fn schedule_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {

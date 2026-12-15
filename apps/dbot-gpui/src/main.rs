@@ -1,6 +1,7 @@
 mod engine;
 mod flow;
 mod graph;
+mod media;
 mod mission;
 mod panels;
 mod runtime;
@@ -314,6 +315,9 @@ impl Dbot {
     }
 
     fn select(&mut self, workspace: Option<WsId>, cx: &mut Context<Self>) {
+        if workspace.is_some() {
+            self.standalone = false;
+        }
         if self.selection != workspace {
             self.attachment = None;
             self.files.clear();
@@ -561,6 +565,7 @@ impl Render for Dbot {
                         div()
                             .text_lg()
                             .flex_1()
+                            .min_w_0()
                             .child(active.map_or_else(
                                 || {
                                     if self.standalone {
@@ -646,12 +651,17 @@ impl Render for Dbot {
                             .rounded_md()
                             .bg(rgb(CARD))
                             .child(div().text_sm().text_color(rgb(MUTED)).child(role))
-                            .child(msg.text.clone())
-                            .children(
-                                msg.files
-                                    .iter()
-                                    .map(|path| self.file_link(path.clone(), cx)),
-                            )
+                            .child(media::message(&msg.text))
+                            .when_some(self.selection.filter(|_| !msg.files.is_empty()), |p, ws| {
+                                let dir = self.paths.ws_dir(ws).join("files");
+                                p.children(msg.files.iter().map(|path| {
+                                    media::file_link(
+                                        media::FileOrigin::Chat(dir.clone()),
+                                        path.clone(),
+                                        cx,
+                                    )
+                                }))
+                            })
                             .when_some(msg.mission, |p, mission| {
                                 p.child(
                                     button(
