@@ -60,7 +60,7 @@ impl Runtime {
     }
 }
 
-fn spawn(fake: bool) -> io::Result<Child> {
+pub fn dbot_command() -> io::Result<Command> {
     let adjacent = std::env::current_exe()?.with_file_name("dbot");
     let installed = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -69,7 +69,11 @@ fn spawn(fake: bool) -> io::Result<Child> {
         .chain(installed)
         .find(|p| p.is_file())
         .unwrap_or_else(|| PathBuf::from("dbot"));
-    let mut cmd = Command::new(dbot);
+    Ok(Command::new(dbot))
+}
+
+fn spawn(fake: bool) -> io::Result<Child> {
+    let mut cmd = dbot_command()?;
     cmd.arg("daemon");
     if fake {
         cmd.arg("--fake");

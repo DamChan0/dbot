@@ -9,7 +9,6 @@ state=${XDG_STATE_HOME:-$HOME/.local/state}
 unit=$config/systemd/user/dbotd.service
 icon=$data/icons/hicolor/128x128/apps/dbot.png
 desktop=$data/applications/dbot.desktop
-skills=("$HOME/.agents/skills/dbot" "$HOME/.claude/skills/dbot")
 service=true gui=true uninstall=false purge=false
 for arg; do
     case $arg in
@@ -29,10 +28,10 @@ if $uninstall; then
     if $service && [[ -f $unit ]]; then
         systemctl --user disable --now dbotd.service
     fi
+    if [[ -x $bin/dbot ]]; then
+        "$bin/dbot" skill uninstall
+    fi
     rm -f -- "$bin/dbot" "$bin/dbotd" "$bin/dbot-gui" "$unit" "$icon" "$desktop"
-    for link in "${skills[@]}"; do
-        if [[ -L $link && $(readlink -- "$link") == "$repo/skill" ]]; then rm -- "$link"; fi
-    done
     if $service; then systemctl --user daemon-reload; fi
     if $purge; then rm -rf -- "$config/dbot" "$data/dbot" "$state/dbot"; fi
     exit 0
@@ -77,14 +76,7 @@ Categories=Development;
 Terminal=false
 DESKTOP
 fi
-for link in "${skills[@]}"; do
-    [[ -d ${link%/*} ]] || continue
-    if [[ -e $link && ! -L $link ]]; then
-        printf 'Keeping existing non-symlink skill: %s\n' "$link" >&2
-    else
-        ln -sfnT -- "$repo/skill" "$link"
-    fi
-done
+"$bin/dbot" skill install
 
 if $service; then
     service_path=$bin:/usr/local/bin:/usr/bin:/bin

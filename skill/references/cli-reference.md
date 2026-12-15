@@ -27,6 +27,7 @@ Commands:
   ws       Manage workspaces (a folder, its notes and its lead)
   chat     Talk to a workspace's lead; prints its reply
   usage    Show AI usage limits
+  skill    Manage the bundled agent skill
   help     Print this message or the help of the given subcommand(s)
 
 Options:
@@ -287,6 +288,61 @@ Usage: dbot usage [OPTIONS]
 Options:
       --refresh  Skip the daemon's 2-minute cache
   -h, --help     Print help
+```
+
+## `dbot skill --help`
+
+```text
+Manage the bundled agent skill
+
+Usage: dbot skill [OPTIONS] <COMMAND>
+
+Commands:
+  status     Show the installed skill version and agent links
+  install    Install or update the bundled skill and its agent links
+  uninstall  Remove the managed skill and only the links that point to it
+  help       Print this message or the help of the given subcommand(s)
+
+Options:
+      --json  Print machine-readable installation status
+  -h, --help  Print help
+```
+
+## `dbot skill status --help`
+
+```text
+Show the installed skill version and agent links
+
+Usage: dbot skill status [OPTIONS]
+
+Options:
+      --json  Print machine-readable installation status
+  -h, --help  Print help
+```
+
+## `dbot skill install --help`
+
+```text
+Install or update the bundled skill and its agent links
+
+Usage: dbot skill install [OPTIONS]
+
+Options:
+      --force  Replace conflicting entries, moving them to backups first
+      --json   Print machine-readable installation status
+  -h, --help   Print help
+```
+
+## `dbot skill uninstall --help`
+
+```text
+Remove the managed skill and only the links that point to it
+
+Usage: dbot skill uninstall [OPTIONS]
+
+Options:
+      --json  Print machine-readable installation status
+  -h, --help  Print help
 ```
 
 ## `dbot mission create --help`

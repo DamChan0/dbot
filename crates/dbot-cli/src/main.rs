@@ -1,5 +1,6 @@
 //! `dbot`: thin synchronous client for dbotd (plus `dbot daemon` to run it).
 
+mod skill;
 mod solo;
 
 use std::fs::OpenOptions;
@@ -109,6 +110,8 @@ enum Cmd {
         #[arg(long)]
         refresh: bool,
     },
+    /// Manage the bundled agent skill.
+    Skill(skill::Skill),
 }
 
 #[derive(Subcommand)]
@@ -164,6 +167,7 @@ enum WsCmd {
 fn main() -> ExitCode {
     let paths = Paths::from_env();
     let req = match Cli::parse().cmd {
+        Cmd::Skill(skill) => return skill.run(&paths.data),
         Cmd::Run(run) => return run.execute(&paths),
         Cmd::Wait { ids, json, .. } => return solo::wait(&paths, &ids, json, false),
         Cmd::Workers { json } => return solo::workers(&paths, json),

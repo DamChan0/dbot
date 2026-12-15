@@ -6,6 +6,14 @@ Launch **Dbot** from the application menu or run `dbot-gui`. The lower-left stat
 
 ![First launch: empty session list and connected PTY engine](img/first-launch.png)
 
+## Install the agent skill
+
+Open **에이전트 스킬** in the left rail, then click **설치**. Each agent row shows its installation status and link path. An agent's `skills` folder must already exist. Choose **업데이트** when a newer bundled skill is available, or **제거** to remove the managed copy and its links. A conflicting directory or link stays in place unless you confirm **덮어쓰기**. The previous entry is backed up and its path is shown.
+
+![Agent skill installed for the shared and Claude Code skill folders](img/skill-installed.png)
+
+[Before installation](img/skill-missing.png)
+
 ## Create a session
 
 Click **＋ 새 세션**. Enter a name and choose a working folder or type its path. For a Git repository, enter a branch to start a linked worktree without changing the original checkout. Leave the branch blank to use the working folder directly. Add collaboration rules as notes and use **먼저 읽을 파일 추가** for files the lead and workers should read.

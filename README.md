@@ -20,11 +20,17 @@ flowchart LR
 
 Linux; the installer itself needs no sudo. Requires Rust 1.96 or newer, Cargo, and a native build toolchain. The desktop build also needs `pkg-config`, Vulkan, XKB (including `xkbcommon-x11`), Wayland, X11, and XCB development packages; the installer prints package commands for Debian/Ubuntu, Fedora, and Arch when any are missing. The desktop needs a Vulkan driver and uses the desktop file chooser through the XDG portal. Agent executables are separate prerequisites for real work.
 
-The script puts `dbot`, `dbotd`, and the native GPUI `dbot-gui` in `~/.local/bin`, installs the **Dbot** launcher, and enables `dbotd.service` under systemd user services. If `~/.agents/skills` or `~/.claude/skills` already exists, the installer links its `dbot` skill to this checkout's `skill/`; keep the checkout. Existing non-symlink skill directories are left alone.
+The script puts `dbot`, `dbotd`, and the native GPUI `dbot-gui` in `~/.local/bin`, installs the **Dbot** launcher, and enables `dbotd.service` under systemd user services. It also installs the skill bundled in `dbot`; there is no checkout to keep for the skill itself.
 
-Run `./scripts/install.sh --uninstall` to remove the installed files and links. State, configuration, and data are retained unless you also pass `--purge`. Purging deletes Dbot's managed worktrees along with its state and settings. Use `--no-gui` for CLI only or `--no-service` when systemd is not available.
+Run `./scripts/install.sh --uninstall` to remove the installed files, bundled skill, and its links. Other state, configuration, and data are retained unless you also pass `--purge`. Purging deletes Dbot's managed worktrees along with its state and settings. Use `--no-gui` for CLI only or `--no-service` when systemd is not available.
 
 Prebuilt Linux x86_64: download `Dbot-<version>-x86_64.AppImage` from [Releases](https://github.com/DamChan0/dbot/releases), `chmod +x` it and run it to open the desktop app. `./Dbot-….AppImage dbot <args>` runs the CLI and `… dbotd` runs the engine. The system needs `libvulkan1` and `libxkbcommon-x11-0`. To build the AppImage yourself, run `scripts/build-appimage.sh`; it needs `appimagetool` on `PATH` or `APPIMAGETOOL=/path`.
+
+To install the bundled skill from the AppImage, open **에이전트 스킬 → 설치**, or run `./Dbot-….AppImage dbot skill install`. For a release tarball, run `./dbot skill install`. The skill lives in `$XDG_DATA_HOME/dbot/skill` (default `~/.local/share/dbot/skill`); links are added to existing `~/.agents/skills` (omp and [Codex](https://developers.openai.com/codex/skills)) and `~/.claude/skills`. Foreign entries, including earlier checkout links, are reported as conflicts and left untouched unless you confirm **덮어쓰기** or pass `--force`; replacement preserves a backup and reports its path.
+
+If the skill storage directory itself contains unmanaged files, move it to a backup location before installing. `--force` only replaces conflicting agent links or directories; it does not discard unmanaged storage.
+
+When developing the skill, rebuild `dbot` and run `target/release/dbot skill install` to refresh the installed copy. `dbot skill status` shows the version and links, and `dbot skill uninstall` removes the managed copy and links.
 
 ## Quick start
 

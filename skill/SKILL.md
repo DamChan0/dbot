@@ -51,4 +51,4 @@ For the next turn, repeat `--worker parser` with the new prompt and original `--
 
 [CLI reference](references/cli-reference.md) · [Worker result, ask and inbox contract](references/result-contract.md)
 
-[Executed fake-mode examples](../docs/examples.md) · [Desktop guide](../docs/gui.md) · [Install and configuration](../README.md)
+[Executed fake-mode examples](https://github.com/DamChan0/dbot/blob/main/docs/examples.md) · [Desktop guide](https://github.com/DamChan0/dbot/blob/main/docs/gui.md) · [Install and configuration](https://github.com/DamChan0/dbot#install)

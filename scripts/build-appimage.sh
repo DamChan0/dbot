@@ -6,7 +6,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 version=$(awk -F'"' '/^version/{print $2; exit}' Cargo.toml)
 tool=${APPIMAGETOOL:-appimagetool}
-[[ ${SKIP_BUILD:-0} == 1 ]] || cargo build --release --locked
+[[ ${SKIP_BUILD:-0} == 1 ]] || cargo build --workspace --release --locked
 
 app=target/appimage/Dbot.AppDir
 rm -rf "$app"

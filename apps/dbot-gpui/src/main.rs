@@ -6,6 +6,7 @@ mod mission;
 mod panels;
 mod runtime;
 mod session;
+mod skill;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,7 @@ struct Dbot {
     backend: Option<BackendKind>,
     fake: bool,
     engine_panel: bool,
+    skill: skill::Panel,
     form: Option<session::Form>,
     form_busy: bool,
     models: Vec<engine::Model>,
@@ -151,11 +153,14 @@ impl Dbot {
                             || view.rejecting
                             || view.worker.is_some()
                             || view.form.is_some()
-                            || view.engine_panel)
+                            || view.engine_panel
+                            || view.skill.open)
                     {
                         if view.confirm_cancel || view.rejecting {
                             view.confirm_cancel = false;
                             view.rejecting = false;
+                        } else if view.skill.open {
+                            view.toggle_skill_panel(cx);
                         } else if view.form.take().is_none() && view.worker.take().is_none() {
                             view.engine_panel = false;
                             view.schedule_usage(window, cx);
@@ -177,6 +182,7 @@ impl Dbot {
             backend: None,
             fake,
             engine_panel: false,
+            skill: skill::Panel::default(),
             form: None,
             form_busy: false,
             models: Vec::new(),
@@ -535,8 +541,20 @@ impl Render for Dbot {
             .child(button("engine-settings", "엔진 설정").on_click(cx.listener(
                 |v, _, window, cx| {
                     v.engine_panel = !v.engine_panel;
+                    if v.engine_panel && v.skill.open {
+                        v.toggle_skill_panel(cx);
+                    }
                     v.schedule_usage(window, cx);
                     cx.notify();
+                },
+            )))
+            .child(button("agent-skill", "에이전트 스킬").on_click(cx.listener(
+                |v, _, window, cx| {
+                    if !v.skill.open && v.engine_panel {
+                        v.engine_panel = false;
+                        v.schedule_usage(window, cx);
+                    }
+                    v.toggle_skill_panel(cx);
                 },
             )))
             .child(
@@ -759,6 +777,7 @@ impl Render for Dbot {
                 |p, (w, m, t)| p.child(self.worker_panel(w, m, t, cx)),
             )
             .when(self.engine_panel, |p| p.child(self.engine_panel(cx)))
+            .when(self.skill.open, |p| p.child(self.skill_panel(cx)))
             .when_some(self.form.as_ref(), |p, f| {
                 p.child(f.render(
                     !self.connected || self.form_busy,
