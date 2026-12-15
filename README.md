@@ -18,7 +18,9 @@ flowchart LR
 ./scripts/install.sh
 ```
 
-Linux, no sudo. The script builds the CLI, daemon, and desktop app, installs them in `~/.local/bin`, adds a desktop launcher, and enables `dbotd.service` under systemd user services. Agent executables are separate prerequisites for real work. If `~/.agents/skills` or `~/.claude/skills` already exists, the installer links its `dbot` skill to this checkout's `skill/`; keep the checkout. Existing non-symlink skill directories are left alone.
+Linux; the installer itself needs no sudo. Requires Rust 1.96 or newer, Cargo, and a native build toolchain. The desktop build also needs `pkg-config`, Vulkan, XKB (including `xkbcommon-x11`), Wayland, X11, and XCB development packages; the installer prints package commands for Debian/Ubuntu, Fedora, and Arch when any are missing. The desktop needs a Vulkan driver and uses the desktop file chooser through the XDG portal. Agent executables are separate prerequisites for real work.
+
+The script puts `dbot`, `dbotd`, and the native GPUI `dbot-gui` in `~/.local/bin`, installs the **Dbot** launcher, and enables `dbotd.service` under systemd user services. If `~/.agents/skills` or `~/.claude/skills` already exists, the installer links its `dbot` skill to this checkout's `skill/`; keep the checkout. Existing non-symlink skill directories are left alone.
 
 Run `./scripts/install.sh --uninstall` to remove the installed files and links. State, configuration, and data are retained unless you also pass `--purge`. Purging deletes Dbot's managed worktrees along with its state and settings. Use `--no-gui` for CLI only or `--no-service` when systemd is not available.
 
@@ -70,12 +72,19 @@ Built-in worker commands: `omp --auto-approve`, `claude --dangerously-skip-permi
 
 ## Performance
 
-Run `./scripts/perf-check.sh` with installed binaries (or set `DBOT_BIN` to their directory). It uses Linux `/proc`, `python3`, `xvfb-run`, `xwininfo`, and `jq`, starts a separate fake daemon and GUI on a private display, and exits 1 if a budget is exceeded. CPU is a percentage of one core. GUI memory includes its WebKit child processes.
+Run `./scripts/perf-check.sh` with installed binaries (or set `DBOT_BIN` to their directory). It uses Linux `/proc`, `python3`, `xvfb-run`, `xwininfo`, `jq`, and a software Vulkan ICD (Mesa lavapipe) to test an isolated fake engine and GUI. `./scripts/perf-check.sh --gpui` uses the live systemd engine and a DRI3-capable X11 session; leave the desktop alone while it samples. CPU is a percentage of one core. GUI memory sums the client and its descendants, excluding the independently running daemon.
+
+Local X11 measurements with the real daemon (focused / unfocused):
+
+| Desktop | PSS (MiB) | RSS (MiB) | Idle CPU | CPU sample |
+| --- | ---: | ---: | ---: | ---: |
+| GPUI | 94.83 / 94.83 | 107.87 / 107.87 | 0.73% / 0.67% | 30 s |
+| Former Tauri | 233.42 / 260.73 | 435.43 / 434.99 | 0.00% / 0.10% | 10 s |
 
 | Scenario | Budget |
 | --- | --- |
 | Idle daemon | PSS ≤ 6 MiB; CPU ≤ 1 tick per 10 s. No idle work or background usage refresh. |
 | Four fake workers, three wait clients, GUI subscribed | Daemon PSS ≤ 10 MiB; CPU ≤ 2% over 30 s with `DBOT_FAKE_DELAY=30`. |
 | Blocked `dbot wait` client | No polling; CPU ≤ 1 tick per 10 s. |
-| Idle GUI, focused or unfocused | CPU ≤ 2% over 10 s; automatic periodic usage refresh no more than every 120 s, only while visible. |
+| Idle GUI, focused or unfocused | Live GPUI gate: PSS ≤ 100 MiB after 60 s; CPU ≤ 1% over 30 s. Automatic usage refresh no more than every 120 s, only while its panel is visible on the active window. |
 | Event fan-out | One shared `Rc<str>` payload per broadcast, no per-subscriber payload copy. |

@@ -152,11 +152,12 @@ In fake mode these are demonstration files, not a parser fix. The fake planner c
 
 ## 7. Create a mission from desktop chat
 
-Use an isolated [fake-mode desktop session](gui.md#fake-mode-and-keyboard). Create a session named **Demo** in an empty folder. In its lead chat, type `Write a.txt and b.txt` and press Enter. The fake lead creates a mission rather than sending the request to a real model. In the captured session the chat showed:
+Start `dbot daemon --fake` in the isolated environment above. Launch `dbot-gui` with the same XDG variables. Create a session in a disposable folder; for a Git repository, enter a branch to test worktree creation. In chat, type `한글 데모: 계획을 세우고`, press Shift+Enter, then type `샘플 파일을 만들어줘.` Use **파일 첨부** and paste a small PNG before pressing Enter. The fake lead queues a mission without calling a real model. In the captured session:
 
 ```text
-미션 0 시작했습니다: Write a.txt and b.txt
+미션 0 시작했습니다: 한글 데모: 계획을 세우고
+샘플 파일을 만들어줘.
 mission m0: 계획 승인 대기
 ```
 
-[See the actual mission card and graph](img/mission.png). Review the two proposed slices and click **승인** if you want the fake workers to proceed.
+[See the native mission card and graph](img/mission.png). Select **계획 승인**, check the live worker graph, and wait for **완료**. A [standalone run](img/solo-run.png) such as `dbot run 'fake:ask' --cwd "$root/demo" --detach` appears under **단독 실행** instead.

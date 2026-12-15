@@ -2,13 +2,13 @@
 
 ## First launch
 
-Launch **Dbot** from the application menu or run `dbot-gui`. The lower-left indicator turns green once the app connects. It uses the running engine if available and starts one if the socket has no listener. Open the indicator and press **엔진 시작** (Start engine) if startup needs to be retried.
+Launch **Dbot** from the application menu or run `dbot-gui`. The lower-left status reads **엔진 연결됨** once connected. Dbot reuses the running engine or starts `dbot daemon` if there is no listener. Use **엔진 설정** to check the connection and see which backend is active.
 
 ![First launch: empty session list and connected PTY engine](img/first-launch.png)
 
 ## Create a session
 
-On first launch use the form; otherwise click **새 세션** (New session). Enter a name and choose a working folder. For a Git folder, enable the worktree checkbox and enter a branch to use a linked worktree rather than editing the original folder directly. Add collaboration rules as notes and attach context files under **먼저 읽을 파일** (Files to read first). The lead and its workers receive this context.
+Click **＋ 새 세션**. Enter a name and choose a working folder or type its path. For a Git repository, enter a branch to start a linked worktree without changing the original checkout. Leave the branch blank to use the working folder directly. Add collaboration rules as notes and use **먼저 읽을 파일 추가** for files the lead and workers should read.
 
 Select a BOT agent (`omp`, `claude`, or `codex`), optionally choose a model, and set effort. Leave the model blank for the CLI default. Click **세션 만들기** (Create session). Use **세션 설정** to adjust settings later; model changes do not retarget existing named workers.
 
@@ -16,23 +16,32 @@ Select a BOT agent (`omp`, `claude`, or `codex`), optionally choose a model, and
 
 ## Chat, missions, and workers
 
-Type an outcome into chat. The lead can answer directly or start a mission; when it starts one, a mission card appears. Check the proposed slices before clicking **승인** (Approve) or **반려** (Reject) with a reason. Use **Retry** on an eligible failed/blocked task, **Cancel** to stop a mission, and the inline answer field when a task asks a question.
+Type an outcome into chat. The lead can answer directly or start a mission. Select the mission card and review its proposed slices before **계획 승인** (Approve) or **반려** (Reject) with a reason. Use **재시도** on an eligible failed, blocked, or stalled task; **취소** stops the mission after confirmation. Answer workers in the inline question field. **BOT 중지** stops the current lead turn and clears queued messages.
 
 ![Lead chat, plan approval card, and live mission graph](img/mission.png)
 
-Click the mission card to show its graph; select a node to open the worker panel. Inspect output, prompt, or results (including any files the worker returned). **그래프 접기** (Collapse graph) gives chat more room.
+Select a worker node to inspect its output, prompt, and result. A worker hosted in Orca opens via **Orca에서 열기**. The graph connects phase columns, follows new columns as work progresses, and draws dependencies between implementation slices. Collapse it for more chat room. Use **단독 실행** in the rail to inspect jobs started with `dbot run` outside a session.
 
 ![Worker panel showing the fake planner's terminal output](img/worker-panel.png)
 
+![Completed fake mission and connected worker graph](img/mission-done.png)
+
+![Standalone fake run waiting on a worker question](img/solo-run.png)
+
 ## Attachments and usage
 
-In chat or a running worker's inbox, use **파일 첨부** (Attach file), paste a clipboard image, or drag in files. Check the draft before sending. Chat attachments go to the lead; inbox attachments go to the selected worker. Attaching something to chat does not send it directly to a worker.
+In chat or a running worker's inbox, use **파일 첨부**, paste a clipboard image, or drag in files. Check the draft before sending. Chat attachments go to the lead; inbox attachments go to the selected worker. Small raster images get a thumbnail. Click a saved attachment to open it with the desktop's file handler.
 
-The **AI 사용량** meter is below the session list. Use its refresh control before heavy work or after switching providers. The app checks automatically every two minutes while visible; a provider with no available quota information need not have a meter reading.
+![Files chosen through the portal and a pasted image in the chat draft](img/attachment-draft.png)
+
+[Saved PNG preview](img/attachment-preview.png)
+[Worker inbox draft with an attached image](img/worker-inbox.png) · [Dragged file in a chat draft](img/native-drag-drop.png)
+
+Open **엔진 설정** for the **AI 사용량** meter. Automatic refresh runs at most every two minutes and only while the panel is open and the window is active. Use **새로 고침** to request a fresh reading. Providers without usage reporting may have no entry.
 
 ## Fake mode and keyboard
 
-Open the engine indicator and toggle **가짜 워커 모드 (테스트용)**. This restarts only an engine the app started; it cannot switch an engine owned by systemd or an external terminal. Use a disposable folder for fake work: the fake worker still writes files.
+Open **엔진 설정** and choose **가짜 작업자 켜기**. This restarts only an engine the app started; it cannot switch an engine owned by systemd or an external terminal. Use a disposable folder: fake workers still write files. For an isolated fake engine independent of the installed service, use the [worked example](examples.md#set-up-a-sandbox).
 
 ![Engine settings with fake-mode toggle](img/engine-settings.png)
 
@@ -40,7 +49,7 @@ Open the engine indicator and toggle **가짜 워커 모드 (테스트용)**. Th
 | --- | --- |
 | Enter | Send chat or submit an inline answer; composing text is not sent. |
 | Shift+Enter | Insert a newline in chat. |
-| Esc | Close the session sheet, worker panel, or open cancel confirmation. |
+| Esc | Close the session form, worker panel, engine settings, or mission confirmation. |
 | Left/Right | Move between tabs while a worker-panel tab has focus. |
 
 [Worked examples](examples.md) · [Install and troubleshooting](../README.md)
