@@ -30,6 +30,10 @@ impl Status {
 #[derive(Deserialize)]
 struct Target {
     id: String,
+    #[serde(default)]
+    harness: String,
+    #[serde(default)]
+    entry: String,
     path: String,
     status: Status,
     available: bool,
@@ -179,12 +183,31 @@ impl Dbot {
         let managed = matches!(report.payload, Status::Installed | Status::Outdated);
         let targets = report.targets.iter().chain(&report.integrations);
         let is_conflict = targets.clone().any(|t| t.status == Status::Conflict);
-        let update = report.payload == Status::Outdated || report.integrations_update;
+        let update = report.payload == Status::Outdated
+            || report.integrations_update
+            || targets.clone().any(|t| t.status == Status::Outdated);
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .children(targets.clone().map(Self::skill_target))
+            .child(
+                div()
+                    .id("skill-targets")
+                    .max_h(px(475.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(
+                        report
+                            .targets
+                            .chunk_by(|a, b| a.harness == b.harness)
+                            .map(|group| Self::skill_group(&group[0].harness, group)),
+                    )
+                    .when(!report.integrations.is_empty(), |list| {
+                        list.child(Self::skill_group("Herdr", &report.integrations))
+                    }),
+            )
             .when(report.payload == Status::Outdated, |p| {
                 p.child(div().text_sm().text_color(rgb(ACCENT)).child(format!(
                     "앱의 내장 스킬로 업데이트할 수 있습니다: {} → {}",
@@ -258,13 +281,33 @@ impl Dbot {
             })
     }
 
+    fn skill_group(name: &str, targets: &[Target]) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(!name.is_empty(), |group| {
+                group.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(ACCENT))
+                        .child(name.to_owned()),
+                )
+            })
+            .children(targets.iter().map(Self::skill_target))
+    }
+
     fn skill_target(target: &Target) -> impl IntoElement {
-        let name = match target.id.as_str() {
-            "agents" => "공용 (omp · Codex)",
-            "claude" => "Claude Code",
-            "herdr_plugin" => "Herdr 플러그인",
-            "herdr_mod" => "herdr-app 모드",
-            other => other,
+        let name = match target.entry.as_str() {
+            "Skill" => "스킬",
+            "" => match target.id.as_str() {
+                "agents" => "공용",
+                "claude" => "Claude Code",
+                "herdr_plugin" => "Herdr 플러그인",
+                "herdr_mod" => "herdr-app 모드",
+                other => other,
+            },
+            entry => entry,
         };
         let reason = match target.reason.as_deref() {
             Some("herdr not found") => Some("herdr 없음"),
@@ -278,6 +321,7 @@ impl Dbot {
         };
         div()
             .flex()
+            .flex_shrink_0()
             .flex_col()
             .child(row)
             .child(

@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, createReadStream, createWriteStream, mkdirSync, mkdtempSync, openSync,
-  readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+  readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -14,7 +14,7 @@ const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 const repo = 'DamChan0/dbot';
 const api = `https://api.github.com/repos/${repo}/releases`;
 const archiveName = `dbot-${version}-linux-x64.tar.gz`;
-const assetPattern = /^dbot-[0-9][\w.+-]*-linux-x64\.tar\.gz$/;
+const tag = `v${version}`;
 const installFlags = ['--no-gui', '--no-service', '--uninstall', '--purge'];
 const usage = 'Usage: dbot-install [--no-gui] [--no-service] [--from-source | --uninstall [--purge]]';
 
@@ -24,46 +24,29 @@ function run(command, args, stdio = 'inherit') {
   if (child.status !== 0) throw new Error(`${command} exited with ${child.signal ?? child.status}`);
 }
 
-function ghRelease(directory) {
-  const env = { ...process.env, GH_PROMPT_DISABLED: '1' };
-  if (spawnSync('gh', ['auth', 'status', '--hostname', 'github.com'], { env, stdio: 'ignore' }).status !== 0) {
-    return undefined;
+async function publicRelease(directory, token) {
+  const headers = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const downloadBase = `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}`;
+  const names = [`${archiveName}.sha256`, archiveName];
+  let assets = [];
+  try {
+    const release = await fetch(`${api}/tags/${encodeURIComponent(tag)}`, {
+      headers, redirect: 'error', signal: AbortSignal.timeout(10_000),
+    });
+    if (release.ok) ({ assets = [] } = await release.json());
+  } catch {
+    // API availability and quota are independent of the public release downloads.
   }
-  for (const [ref, name] of [[[`v${version}`], archiveName], [[], 'dbot-*-linux-x64.tar.gz']]) {
-    const result = spawnSync('gh', ['release', 'download', ...ref, '-R', repo, '-D', directory,
-      '--pattern', name, '--pattern', `${name}.sha256`, '--clobber'], { env, stdio: 'ignore' });
-    if (result.status !== 0) continue;
-    const names = readdirSync(directory);
-    const choices = names.filter(file => assetPattern.test(file) && names.includes(`${file}.sha256`));
-    if (choices.length === 1) return choices[0];
+  for (const name of names) {
+    const direct = `${downloadBase}/${name}`;
+    const listed = Array.isArray(assets) && assets.find(asset => asset?.name === name);
+    const url = listed?.browser_download_url === direct ? listed.browser_download_url : direct;
+    const download = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+    if (!download.ok) throw new Error(`GitHub release asset ${name} returned HTTP ${download.status}`);
+    await pipeline(download.body, createWriteStream(join(directory, name), { mode: 0o600 }));
   }
-}
-
-async function github(url, token, accept) {
-  return fetch(url, {
-    headers: { Authorization: `Bearer ${token}`, Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' },
-    signal: AbortSignal.timeout(120_000),
-  });
-}
-
-async function apiRelease(directory, token) {
-  for (const [ref, exactName] of [[`tags/v${version}`, archiveName], ['latest', undefined]]) {
-    const response = await github(`${api}/${ref}`, token, 'application/vnd.github+json');
-    if (response.status === 404) continue;
-    if (!response.ok) throw new Error(`GitHub release metadata returned HTTP ${response.status}`);
-    const { assets } = await response.json();
-    const archive = assets.find(({ name }) => exactName ? name === exactName : assetPattern.test(name));
-    const checksum = archive && assets.find(({ name }) => name === `${archive.name}.sha256`);
-    if (!checksum) continue;
-    for (const asset of [checksum, archive]) {
-      if (!Number.isSafeInteger(asset.id) || asset.id < 1) throw new Error('Invalid GitHub asset ID');
-      const download = await github(`${api}/assets/${asset.id}`, token, 'application/octet-stream');
-      if (!download.ok) throw new Error(`GitHub release download returned HTTP ${download.status}`);
-      await pipeline(download.body, createWriteStream(join(directory, asset.name), { mode: 0o600 }));
-    }
-    return archive.name;
-  }
-  throw new Error('No Linux x64 tarball and checksum on the matching or latest GitHub release');
+  return archiveName;
 }
 
 async function extract(directory, name, output, gui) {
@@ -119,8 +102,7 @@ async function install(args) {
       const local = process.env.DBOT_RELEASE_DIR;
       const downloads = local ? resolve(local) : work;
       const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
-      const name = local ? archiveName : ghRelease(downloads) || (token && await apiRelease(downloads, token));
-      if (!name) throw new Error('Cannot download the release; sign in with gh or set GH_TOKEN');
+      const name = local ? archiveName : await publicRelease(downloads, token);
       await extract(downloads, name, output, !flags.includes('--no-gui'));
     } catch (error) {
       console.error(`Prebuilt Dbot unavailable (${error.message}); building from source.`);

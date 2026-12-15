@@ -49,7 +49,7 @@ nudges, only `task_timeout_min`.
 npx github:DamChan0/dbot
 ```
 
-On Linux x86_64 with Node.js 20+, this uses the release tarball and verifies its SHA-256 before installing. The repository is private: Git needs read access first. Sign in with `gh auth login`, then run `gh auth setup-git` to let Git use that login, or configure an authenticated Git/SSH credential yourself. The installer downloads the release with authenticated `gh` or with `GH_TOKEN`/`GITHUB_TOKEN` that can read the repository contents. A token supplied to the installer does not by itself authenticate npm's initial Git fetch.
+On Linux x86_64 with Node.js 20+, the installer downloads the matching public release and verifies its SHA-256. No GitHub login or `gh` is required. If GitHub's API is rate-limited, the installer tries the public asset URLs directly; `GITHUB_TOKEN` is optional for API requests.
 
 The installer puts `dbot`, `dbotd`, and `dbot-gui` in `~/.local/bin`, installs the **Dbot** launcher, enables and starts `dbotd.service`, and installs the bundled skill and available Herdr integrations. It needs no sudo. Check with `dbot skill status` and `systemctl --user is-active dbotd`.
 
@@ -59,13 +59,25 @@ If the binary release is unavailable, npm builds from source. Use `--from-source
 
 Prebuilt Linux x86_64: download `Dbot-<version>-x86_64.AppImage` from [Releases](https://github.com/DamChan0/dbot/releases), `chmod +x` it and run it to open the desktop app. `./Dbot-….AppImage dbot <args>` runs the CLI and `… dbotd` runs the engine. The system needs `libvulkan1` and `libxkbcommon-x11-0`. To build the AppImage yourself, run `scripts/build-appimage.sh`; it needs `appimagetool` on `PATH` or `APPIMAGETOOL=/path`.
 
-To install only the bundled skill from the AppImage, open **에이전트 스킬 → 설치**, or run `./Dbot-….AppImage dbot skill install`. For an extracted release tarball, run `./bin/dbot skill install`. The skill lives in `$XDG_DATA_HOME/dbot/skill` (default `~/.local/share/dbot/skill`); links are added to existing `~/.agents/skills` (omp and [Codex](https://developers.openai.com/codex/skills)) and `~/.claude/skills`. Foreign entries, including earlier checkout links, are reported as conflicts and left untouched unless you confirm **덮어쓰기** or pass `--force`; replacement preserves a backup and reports its path.
+To install only the bundled skill from the AppImage, open **에이전트 스킬 → 설치**, or run `./Dbot-….AppImage dbot skill install`. For an extracted release tarball, run `./bin/dbot skill install`. The payload lives in `$XDG_DATA_HOME/dbot/skill` (default `~/.local/share/dbot/skill`). The installer creates the needed skill or command folders only for existing agent configurations.
+
+| Agent | Install target | Invoke |
+|---|---|---|
+| Shared (OMP, Codex, Pi, and other shared-skill readers) | `~/.agents/skills/dbot` | Use the agent's skill picker |
+| Claude Code | `~/.claude/skills/dbot`, `~/.claude/commands/dbot.md` | `/dbot <task>` |
+| OMP | Shared skill; `~/.omp/agent/commands/dbot.md` and existing profile agent directories (`PI_CONFIG_DIR` supported) | `/dbot <task>` or `/skill:dbot` |
+| Codex | `~/.codex/skills/dbot` (`CODEX_HOME` supported) | Select `$dbot` |
+| Pi | `$PI_CODING_AGENT_DIR/skills/dbot` (default `~/.pi/agent/skills/dbot`) | `/skill:dbot` |
+| Gemini CLI | `~/.gemini/skills/dbot` | Ask Gemini to use `dbot`; discover it with `/skills list` |
+| Cursor | `~/.cursor/skills/dbot` | Select `dbot` in the Agent skill picker |
+
+An absent agent configuration is reported as skipped. Foreign entries, including earlier checkout links and user-owned commands, remain untouched unless you confirm **덮어쓰기** or pass `--force`; replacement preserves a backup and reports its path.
 
 If the skill storage directory itself contains unmanaged files, move it to a backup location before installing the skill files. Herdr setup still runs. `--force` replaces conflicting registrations and links; it does not discard unmanaged storage.
 
 Skill install also links the Herdr `dbot.watch` plugin and, when its `mods` directory exists, the herdr-app `dbot` mod. Bundled files live in `$XDG_DATA_HOME/dbot/integrations`. The plugin opens the live board with `herdr plugin action invoke dbot.watch.status`; the app adds a mission panel. `dbot skill status` reports each separately. Missing Herdr installations are skipped; foreign plugins or mods are left alone without `--force`.
 
-When developing the skill, rebuild `dbot` and run `target/release/dbot skill install` to refresh the installed copy. `dbot skill status` shows the version and links, and `dbot skill uninstall` removes the managed copy and links.
+When developing the skill, rebuild `dbot` and run `target/release/dbot skill install` to refresh the installed copy. `dbot skill status` groups the versioned skill links and commands by agent. `dbot skill uninstall` removes only the managed entries and payloads.
 
 ## Quick start
 

@@ -313,9 +313,9 @@ Manage the bundled agent skill
 Usage: dbot skill [OPTIONS] <COMMAND>
 
 Commands:
-  status     Show the installed skill version, agent links, and Herdr integrations
-  install    Install or update the bundled skill, agent links, and Herdr integrations
-  uninstall  Remove the managed skill and integrations and only their owned links
+  status     Show the installed skill version, agent skills and commands, and Herdr integrations
+  install    Install or update the bundled skill, agent skills and commands, and Herdr integrations
+  uninstall  Remove the bundled skill and its managed agent and Herdr entries
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -326,7 +326,7 @@ Options:
 ## `dbot skill status --help`
 
 ```text
-Show the installed skill version, agent links, and Herdr integrations
+Show the installed skill version, agent skills and commands, and Herdr integrations
 
 Usage: dbot skill status [OPTIONS]
 
@@ -338,7 +338,7 @@ Options:
 ## `dbot skill install --help`
 
 ```text
-Install or update the bundled skill, agent links, and Herdr integrations
+Install or update the bundled skill, agent skills and commands, and Herdr integrations
 
 Usage: dbot skill install [OPTIONS]
 
@@ -351,7 +351,7 @@ Options:
 ## `dbot skill uninstall --help`
 
 ```text
-Remove the managed skill and integrations and only their owned links
+Remove the bundled skill and its managed agent and Herdr entries
 
 Usage: dbot skill uninstall [OPTIONS]
 

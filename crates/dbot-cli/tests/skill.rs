@@ -27,6 +27,10 @@ impl Home {
             .env("XDG_DATA_HOME", self.path("data"))
             .env("HERDR_APP_HOME", self.path("herdr-app"))
             .env("PATH", self.path("bin"))
+            .env_remove("PI_CONFIG_DIR")
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .args(["skill", "--json"]);
         cmd
     }
@@ -44,8 +48,7 @@ impl Home {
 
 fn all_status(report: &Value, expected: &str) {
     let targets = report["targets"].as_array().unwrap();
-    assert_eq!(targets.len(), 2);
-    for target in targets {
+    for target in targets.iter().filter(|t| t["available"] == true) {
         assert_eq!(target["status"], expected, "{target}");
     }
 }
@@ -89,10 +92,14 @@ fn bundled_files_match_checkout_and_install_is_idempotent() {
     let before = bundle.metadata().unwrap().ino();
     all_status(&home.run(&["install"]), "installed");
     assert_eq!(bundle.metadata().unwrap().ino(), before);
-    assert!(!home.path(".codex/skills/dbot").exists());
+    assert!(home.path(".codex/skills/dbot").is_symlink());
     all_status(&home.run(&["uninstall"]), "missing");
     assert!(!bundle.exists());
-    for p in [".agents/skills/dbot", ".claude/skills/dbot"] {
+    for p in [
+        ".agents/skills/dbot",
+        ".claude/skills/dbot",
+        ".codex/skills/dbot",
+    ] {
         assert!(!home.path(p).is_symlink());
     }
 }
@@ -183,8 +190,12 @@ fn force_replaces_foreign_targets_without_touching_their_content() {
     fs::create_dir(&agents).unwrap();
     fs::write(agents.join("mine"), "keep this").unwrap();
     symlink(&other, &claude).unwrap();
-    all_status(&home.run(&["install"]), "conflict");
-    all_status(&home.run(&["uninstall"]), "conflict");
+    for action in ["install", "uninstall"] {
+        let report = home.run(&[action]);
+        for index in [0, 1] {
+            assert_eq!(report["targets"][index]["status"], "conflict");
+        }
+    }
     assert_eq!(fs::read_link(&claude).unwrap(), other);
     assert_eq!(
         fs::read_to_string(agents.join("mine")).unwrap(),
@@ -207,6 +218,7 @@ fn force_replaces_foreign_targets_without_touching_their_content() {
 fn absent_skills_parent_is_skipped_but_unlinked_existing_parent_is_missing() {
     let home = Home::new();
     fs::remove_dir(home.path(".claude/skills")).unwrap();
+    fs::remove_dir(home.path(".claude")).unwrap();
     for action in ["status", "install", "uninstall"] {
         let report = home.run(&[action]);
         let claude = &report["targets"][1];
@@ -225,6 +237,7 @@ fn absent_skills_parent_is_skipped_but_unlinked_existing_parent_is_missing() {
 fn old_version_and_changed_content_are_updated_but_missing_parents_are_not_created() {
     let home = Home::new();
     fs::remove_dir(home.path(".claude/skills")).unwrap();
+    fs::remove_dir(home.path(".claude")).unwrap();
     home.run(&["install"]);
     let bundle = home.path("data/dbot/skill");
     let version = fs::read(bundle.join("VERSION")).unwrap();
@@ -238,4 +251,110 @@ fn old_version_and_changed_content_are_updated_but_missing_parents_are_not_creat
     assert_eq!(home.run(&["status"])["targets"][0]["status"], "outdated");
     assert_eq!(home.run(&["install"])["targets"][0]["status"], "installed");
     assert!(!home.path(".claude/skills").exists());
+}
+
+#[test]
+fn installs_every_present_harness_and_preserves_foreign_commands() {
+    let home = Home::new();
+    for dir in [
+        ".omp/agent",
+        ".omp/profiles/review/agent",
+        ".pi/agent",
+        ".gemini",
+    ] {
+        fs::create_dir_all(home.path(dir)).unwrap();
+    }
+    let install = home.run(&["install"]);
+    let rows = install["targets"].as_array().unwrap();
+    assert_eq!(rows.len(), 9);
+    let mut installed = Vec::new();
+    for row in rows {
+        if row["harness"] == "Cursor" {
+            assert_eq!(row["status"], "skipped");
+            assert_eq!(row["reason"], "~/.cursor not found");
+            continue;
+        }
+        assert_eq!(row["status"], "installed", "{row}");
+        let path = Path::new(row["path"].as_str().unwrap());
+        if row["entry"] == "Skill" {
+            assert_eq!(fs::read_link(path).unwrap(), home.path("data/dbot/skill"));
+        } else {
+            let text = fs::read_to_string(path).unwrap();
+            assert!(
+                text.lines()
+                    .any(|line| line == "<!-- dbot managed command -->")
+            );
+            assert!(text.contains(home.path("data/dbot/skill/SKILL.md").to_str().unwrap()));
+            assert!(text.contains("$ARGUMENTS"));
+        }
+        installed.push((
+            path,
+            fs::symlink_metadata(path).unwrap().modified().unwrap(),
+        ));
+    }
+    assert!(!home.path(".cursor").exists());
+    assert_eq!(home.run(&["install"]), install);
+    for &(path, mtime) in &installed {
+        assert_eq!(
+            fs::symlink_metadata(path).unwrap().modified().unwrap(),
+            mtime
+        );
+    }
+
+    let claude = home.path(".claude/commands/dbot.md");
+    fs::write(&claude, "user's command").unwrap();
+    assert_eq!(home.run(&["install"])["targets"][2]["status"], "conflict");
+    home.run(&["uninstall"]);
+    assert_eq!(fs::read_to_string(&claude).unwrap(), "user's command");
+    let forced = home.run(&["install", "--force"]);
+    let row = &forced["targets"][2];
+    assert_eq!(row["status"], "installed");
+    let backup = row["backup"].as_str().unwrap();
+    assert_eq!(fs::read_to_string(backup).unwrap(), "user's command");
+    home.run(&["uninstall"]);
+    assert_eq!(fs::read_to_string(backup).unwrap(), "user's command");
+    for (path, _) in installed {
+        assert!(fs::symlink_metadata(path).is_err(), "{}", path.display());
+    }
+}
+
+#[test]
+fn installs_into_omp_and_pi_config_overrides_without_creating_defaults() {
+    let home = Home::new();
+    for root in [
+        "omp custom/agent",
+        "omp custom/profiles/review/agent",
+        "pi custom",
+    ] {
+        fs::create_dir_all(home.path(root)).unwrap();
+    }
+    let run = |action| {
+        let result = home
+            .command()
+            .env("PI_CONFIG_DIR", home.path("omp custom"))
+            .env("PI_CODING_AGENT_DIR", "~/pi custom")
+            .arg(action)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    let entries = [
+        "omp custom/agent/commands/dbot.md",
+        "omp custom/profiles/review/agent/commands/dbot.md",
+        "pi custom/skills/dbot/SKILL.md",
+    ];
+    run("install");
+    for entry in entries {
+        assert!(home.path(entry).is_file(), "{entry}");
+    }
+    run("uninstall");
+    for entry in entries {
+        assert!(!home.path(entry).exists(), "{entry}");
+    }
+    assert!(!home.path(".omp").exists());
+    assert!(!home.path(".pi").exists());
 }

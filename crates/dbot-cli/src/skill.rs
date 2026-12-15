@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 
+mod agents;
 mod herdr;
 
 const FILES: &[(&str, &str)] = &[
@@ -21,8 +22,6 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../../../skill/references/result-contract.md"),
     ),
 ];
-// Codex uses the first target too; installing into ~/.codex/skills is unnecessary.
-const TARGETS: [(&str, &str); 2] = [("agents", ".agents"), ("claude", ".claude")];
 
 #[derive(Args)]
 pub struct Skill {
@@ -35,15 +34,15 @@ pub struct Skill {
 
 #[derive(Clone, Copy, Subcommand)]
 enum Action {
-    /// Show the installed skill version, agent links, and Herdr integrations.
+    /// Show the installed skill version, agent skills and commands, and Herdr integrations.
     Status,
-    /// Install or update the bundled skill, agent links, and Herdr integrations.
+    /// Install or update the bundled skill, agent skills and commands, and Herdr integrations.
     Install {
         /// Replace conflicting entries, moving them to backups first.
         #[arg(long)]
         force: bool,
     },
-    /// Remove the managed skill and integrations and only their owned links.
+    /// Remove the bundled skill and its managed agent and Herdr entries.
     Uninstall,
 }
 
@@ -66,11 +65,11 @@ impl Skill {
             return crate::fail("skill: HOME must be an absolute path");
         };
         let location = data.join("skill");
-        let targets = TARGETS.map(|(id, dir)| Target {
-            id,
-            path: home.join(dir).join("skills/dbot"),
-            backup: None,
-        });
+        let prompt = agents::prompt(&location);
+        let targets = match agents::discover(&home) {
+            Ok(targets) => targets,
+            Err(err) => return crate::fail(format_args!("skill: {err}")),
+        };
         let mut bundle = Bundle {
             version: version(FILES),
             location,
@@ -89,8 +88,8 @@ impl Skill {
             if let Some(lock) = &lock {
                 lock.lock()?;
             }
-            bundle.apply(data, self.action)?;
-            let mut report = bundle.status()?;
+            bundle.apply(data, &prompt, self.action)?;
+            let mut report = bundle.status(&home, &prompt)?;
             let (integrations, update) = herdr::Herdr::new(data, &home).apply(self.action)?;
             report["integrations"] = integrations;
             report["integrations_update"] = json!(update);
@@ -104,19 +103,25 @@ impl Skill {
                     bundle.location.display(),
                     report["payload"].as_str().unwrap_or_default()
                 );
+                let mut previous = "";
                 for row in ["targets", "integrations"]
                     .iter()
                     .flat_map(|key| report[key].as_array().into_iter().flatten())
                 {
+                    let harness = row["harness"].as_str().unwrap_or("Herdr");
+                    if harness != previous {
+                        println!("{harness}:");
+                        previous = harness;
+                    }
                     let path = row["path"].as_str().unwrap_or_default();
                     let status = row["status"].as_str().unwrap_or_default();
                     if let Some(reason) = row["reason"].as_str() {
-                        println!("{path}: {status} ({reason})");
+                        println!("  {path}: {status} ({reason})");
                     } else {
-                        println!("{path}: {status}");
+                        println!("  {path}: {status}");
                     }
                     if let Some(backup) = row["backup"].as_str() {
-                        println!("  backup: {backup}");
+                        println!("    backup: {backup}");
                     }
                 }
             }
@@ -150,11 +155,11 @@ impl Status {
 struct Bundle {
     version: String,
     location: PathBuf,
-    targets: [Target; 2],
+    targets: Vec<agents::AgentTarget>,
 }
 
 impl Bundle {
-    fn apply(&mut self, data: &Path, action: Action) -> io::Result<()> {
+    fn apply(&mut self, data: &Path, prompt: &str, action: Action) -> io::Result<()> {
         if matches!(action, Action::Status) {
             return Ok(());
         }
@@ -164,19 +169,17 @@ impl Bundle {
         }
         match action {
             Action::Status => unreachable!(),
-            Action::Install { force } => {
+            Action::Install { .. } => {
                 if payload != Status::Installed {
                     self.install_payload(data, payload == Status::Outdated)?;
                 }
                 for target in &mut self.targets {
-                    target.install(&self.location, force)?;
+                    target.apply(action, &self.location, prompt, Status::Installed)?;
                 }
             }
             Action::Uninstall => {
-                for target in &self.targets {
-                    if target.points_to(&self.location)? == Some(true) {
-                        fs::remove_file(&target.path)?;
-                    }
+                for target in &mut self.targets {
+                    target.apply(action, &self.location, prompt, payload)?;
                 }
                 if payload != Status::Missing {
                     remove_tree(&self.location)?;
@@ -259,32 +262,12 @@ fn payload(
 }
 
 impl Bundle {
-    fn status(&self) -> io::Result<Value> {
+    fn status(&self, home: &Path, prompt: &str) -> io::Result<Value> {
         let (payload, installed_version) = self.payload()?;
         let targets = self
             .targets
             .iter()
-            .zip(TARGETS)
-            .map(|(target, (_, dir))| {
-                let available = target.parent().is_dir();
-                let status = if available {
-                    match target.points_to(&self.location)? {
-                        Some(true) => payload,
-                        Some(false) => Status::Conflict,
-                        None => Status::Missing,
-                    }
-                } else {
-                    Status::Skipped
-                };
-                Ok(json!({
-                    "id": target.id,
-                    "path": target.path.to_string_lossy(),
-                    "status": status.name(),
-                    "available": available,
-                    "reason": (!available).then(|| format!("~/{dir} not found")),
-                    "backup": target.backup.as_ref().map(|p| p.to_string_lossy()),
-                }))
-            })
+            .map(|target| target.status(home, &self.location, prompt, payload))
             .collect::<io::Result<Vec<_>>>()?;
         Ok(json!({
             "location": self.location.to_string_lossy(),
@@ -306,7 +289,7 @@ impl Target {
     fn parent(&self) -> &Path {
         self.path
             .parent()
-            .expect("target always has a skills directory")
+            .expect("target always has a parent directory")
     }
 
     fn points_to(&self, location: &Path) -> io::Result<Option<bool>> {
@@ -336,20 +319,23 @@ impl Target {
         }
         match self.points_to(location)? {
             None => symlink(location, &self.path).map(|()| true),
-            Some(false) if force => {
-                // Keep the previous entry outside the agent's skill search tree.
-                let agent_home = self.parent().parent().expect("skills inside agent home");
-                let stage = tempfile::Builder::new()
-                    .prefix("dbot-skill-backup-")
-                    .tempdir_in(agent_home)?;
-                let previous = stage.path().join("dbot");
-                symlink(location, &previous)?;
-                rename(&previous, &self.path, libc::RENAME_EXCHANGE)?;
-                self.backup = Some(stage.keep().join("dbot"));
-                Ok(true)
-            }
+            Some(false) if force => self.replace(|path| symlink(location, path)).map(|()| true),
             _ => Ok(false),
         }
+    }
+
+    fn replace(&mut self, stage_entry: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+        // Keep the previous entry outside the agent's discovery tree.
+        let root = self.parent().parent().expect("entry inside an agent root");
+        let name = self.path.file_name().expect("entry has a filename");
+        let stage = tempfile::Builder::new()
+            .prefix("dbot-skill-backup-")
+            .tempdir_in(root)?;
+        let staged = stage.path().join(name);
+        stage_entry(&staged)?;
+        rename(&staged, &self.path, libc::RENAME_EXCHANGE)?;
+        self.backup = Some(stage.keep().join(name));
+        Ok(())
     }
 }
 
@@ -439,21 +425,23 @@ mod tests {
         let mut bundle = Bundle {
             version: version(FILES),
             location: root.path().join("skill"),
-            targets: TARGETS.map(|(id, dir)| Target {
-                id,
-                path: root.path().join(dir).join("skills/dbot"),
-                backup: None,
-            }),
+            targets: Vec::new(),
         };
+        let prompt = agents::prompt(&bundle.location);
         fs::create_dir(&bundle.location).unwrap();
         let user_file = bundle.location.join("user.md");
         fs::write(&user_file, "foreign").unwrap();
         assert!(bundle.payload().unwrap().0 == Status::Conflict);
         bundle
-            .apply(root.path(), Action::Install { force: true })
+            .apply(root.path(), &prompt, Action::Install { force: true })
             .unwrap();
-        bundle.apply(root.path(), Action::Uninstall).unwrap();
-        assert_eq!(bundle.status().unwrap()["payload"], "conflict");
+        bundle
+            .apply(root.path(), &prompt, Action::Uninstall)
+            .unwrap();
+        assert_eq!(
+            bundle.status(root.path(), &prompt).unwrap()["payload"],
+            "conflict"
+        );
         assert_eq!(fs::read_to_string(user_file).unwrap(), "foreign");
 
         fs::write(bundle.location.join("VERSION"), "0.0.1+0000000000000000\n").unwrap();
