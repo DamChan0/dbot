@@ -1400,7 +1400,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dbot-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "dbotd",
@@ -1412,7 +1412,7 @@ dependencies = [
 
 [[package]]
 name = "dbot-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1421,7 +1421,7 @@ dependencies = [
 
 [[package]]
 name = "dbot-gpui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel 2.5.0",
  "dbot-core",
@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "dbotd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dbot-core",
  "libc",
