@@ -29,6 +29,8 @@ pub struct TaskView {
     pub status: TaskStatus,
     pub session: Option<SessionId>,
     pub backend: Option<BackendKind>,
+    pub terminal: Option<Box<str>>,
+    pub reason: Option<Box<str>>,
     pub ask: Option<Box<str>>,
     pub result: Option<WorkerResult>,
 }
@@ -100,6 +102,8 @@ pub fn apply(missions: &mut Vec<MissionView>, update: MissionEvent) -> bool {
             status: TaskStatus::Queued,
             session: None,
             backend: None,
+            terminal: None,
+            reason: None,
             ask: None,
             result: None,
         }),
@@ -117,12 +121,13 @@ pub fn apply(missions: &mut Vec<MissionView>, update: MissionEvent) -> bool {
             task,
             session,
             backend,
-            ..
+            handle,
         } => {
             if let Some(t) = m.task_mut(task) {
                 t.status = TaskStatus::Running;
                 t.session = Some(session);
                 t.backend = Some(backend);
+                t.terminal = handle.filter(|_| backend == BackendKind::Herdr);
             }
         }
         Event::TaskFinished { task, result } => {
@@ -136,16 +141,18 @@ pub fn apply(missions: &mut Vec<MissionView>, update: MissionEvent) -> bool {
                 t.ask = None;
             }
         }
-        Event::TaskStalled { task } => {
+        Event::TaskStalled { task, reason } => {
             if let Some(t) = m.task_mut(task)
                 && !t.status.is_finished()
             {
                 t.status = TaskStatus::Stalled;
+                t.reason = reason;
             }
         }
-        Event::TaskRetried { task } => {
+        Event::TaskRetried { task, reason } => {
             if let Some(t) = m.task_mut(task) {
                 t.status = TaskStatus::Retried;
+                t.reason = reason;
                 t.ask = None;
             }
         }
@@ -231,7 +238,10 @@ mod tests {
                 task,
                 question: "what?".into(),
             },
-            Event::TaskStalled { task },
+            Event::TaskStalled {
+                task,
+                reason: Some("worker timed out".into()),
+            },
         ] {
             assert!(apply(
                 &mut view,
@@ -244,6 +254,7 @@ mod tests {
             ));
         }
         assert_eq!(view[0].tasks[0].status, TaskStatus::Stalled);
+        assert_eq!(view[0].tasks[0].reason.as_deref(), Some("worker timed out"));
         assert_eq!(view[0].tasks[0].ask.as_deref(), Some("what?"));
         let event = serde_json::from_str(r#"{"t":"TaskFinished","task":131072,"result":{"status":"done","summary":"late answer"}}"#).unwrap();
         assert!(apply(

@@ -3,12 +3,13 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use dbot_core::SessionId;
 use serde_json::Value;
 use tokio::process::Command;
 
-use super::SpawnSpec;
+use super::{Probe, SpawnSpec};
 
 const ORCA: &str = "orca-ide";
 
@@ -204,6 +205,59 @@ impl OrcaBackend {
             .await
             .map(drop)
     }
+
+    /// One `terminal list` for all sessions. Gone: no handle, the worker's exit file, or a
+    /// terminal missing from a complete list. A failed or truncated list proves nothing.
+    pub async fn probe(&self, ss: &[SessionId]) -> Vec<Probe> {
+        let list = orca(&["terminal", "list"], None).await.ok();
+        let terms = list
+            .as_ref()
+            .filter(|v| v.pointer("/result/truncated") != Some(&Value::Bool(true)))
+            .and_then(|v| v.pointer("/result/terminals")?.as_array())
+            .map(Vec::as_slice);
+        let now_ms = crate::workspace::now_ms();
+        ss.iter()
+            .map(|&s| match self.handle(s) {
+                Ok(h) if !self.exit_file(s).exists() => judge(terms, h, now_ms),
+                _ => Probe::DEAD,
+            })
+            .collect()
+    }
+
+    /// The last `lines` lines Orca kept for the terminal (escape sequences stripped).
+    pub async fn recent(&self, s: SessionId, lines: usize, out: &mut Vec<u8>) -> io::Result<()> {
+        let h = self.handle(s)?;
+        let n = lines.to_string();
+        let v = orca(&["terminal", "read", "--terminal", h, "--limit", &n], None).await?;
+        let tail = v
+            .pointer("/result/terminal/tail")
+            .and_then(Value::as_array)
+            .ok_or_else(|| io::Error::other(format!("no tail in {v}")))?;
+        for l in tail.iter().filter_map(Value::as_str) {
+            out.extend_from_slice(l.as_bytes());
+            out.push(b'\n');
+        }
+        Ok(())
+    }
+}
+
+/// A live terminal's entry in `terminal list`: alive, with its `lastOutputAt` (unix ms).
+fn judge(terms: Option<&[Value]>, handle: &str, now_ms: u64) -> Probe {
+    let Some(terms) = terms else {
+        return Probe {
+            alive: None,
+            last_output: None,
+        };
+    };
+    let Some(t) = terms.iter().find(|t| t["handle"] == handle) else {
+        return Probe::DEAD;
+    };
+    let ago =
+        |at: u64| Instant::now().checked_sub(Duration::from_millis(now_ms.saturating_sub(at)));
+    Probe {
+        alive: Some(true),
+        last_output: t["lastOutputAt"].as_u64().and_then(ago),
+    }
 }
 
 #[cfg(test)]
@@ -233,5 +287,21 @@ mod tests {
             serde_json::from_str(r#"{"ok":true,"result":{"terminal":{"handle":"term_1"}}}"#)
                 .unwrap();
         assert_eq!(find_handle(&v), Some("term_1"));
+    }
+
+    #[test]
+    fn probe_reads_the_terminal_list() {
+        let v: Value = serde_json::from_str(
+            r#"[{"handle":"term_1","lastOutputAt":9000},{"handle":"term_2"}]"#,
+        )
+        .unwrap();
+        let terms = v.as_array().map(Vec::as_slice);
+        let p = judge(terms, "term_1", 10_000);
+        assert_eq!(p.alive, Some(true));
+        let ago = p.last_output.unwrap().elapsed();
+        assert!(ago >= Duration::from_secs(1) && ago < Duration::from_secs(5));
+        assert_eq!(judge(terms, "term_2", 0).last_output, None);
+        assert_eq!(judge(terms, "term_3", 0), Probe::DEAD);
+        assert_eq!(judge(None, "term_1", 0).alive, None);
     }
 }

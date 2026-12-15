@@ -12,6 +12,7 @@ enum Status {
     Installed,
     Outdated,
     Conflict,
+    Skipped,
 }
 
 impl Status {
@@ -21,6 +22,7 @@ impl Status {
             Self::Installed => "설치됨",
             Self::Outdated => "업데이트 필요",
             Self::Conflict => "충돌",
+            Self::Skipped => "건너뜀",
         }
     }
 }
@@ -32,6 +34,7 @@ struct Target {
     status: Status,
     available: bool,
     backup: Option<String>,
+    reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +44,10 @@ struct Report {
     installed_version: Option<String>,
     payload: Status,
     targets: Vec<Target>,
+    #[serde(default)]
+    integrations: Vec<Target>,
+    #[serde(default)]
+    integrations_update: bool,
 }
 
 #[derive(Default)]
@@ -170,15 +177,14 @@ impl Dbot {
 
     fn skill_report(&self, report: &Report, cx: &mut Context<Self>) -> impl IntoElement {
         let managed = matches!(report.payload, Status::Installed | Status::Outdated);
-        let is_conflict = report
-            .targets
-            .iter()
-            .any(|target| target.status == Status::Conflict);
+        let targets = report.targets.iter().chain(&report.integrations);
+        let is_conflict = targets.clone().any(|t| t.status == Status::Conflict);
+        let update = report.payload == Status::Outdated || report.integrations_update;
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .children(report.targets.iter().map(Self::skill_target))
+            .children(targets.clone().map(Self::skill_target))
             .when(report.payload == Status::Outdated, |p| {
                 p.child(div().text_sm().text_color(rgb(ACCENT)).child(format!(
                     "앱의 내장 스킬로 업데이트할 수 있습니다: {} → {}",
@@ -192,78 +198,79 @@ impl Dbot {
                     report.location
                 )))
             })
-            .when(
-                !self.skill.busy
-                    && self.skill.error.is_none()
-                    && report.payload != Status::Conflict,
-                |p| {
-                    p.child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .when(
-                                report.payload != Status::Installed
-                                    || report
-                                        .targets
-                                        .iter()
-                                        .any(|t| t.available && t.status == Status::Missing),
-                                |row| {
-                                    let label = if report.payload == Status::Outdated {
-                                        "업데이트"
-                                    } else {
-                                        "설치"
-                                    };
-                                    row.child(button("install-skill", label).on_click(cx.listener(
-                                        |v, _, _, cx| v.skill_action(Action::Install, cx),
-                                    )))
-                                },
-                            )
-                            .when(managed, |row| {
+            .when(!self.skill.busy && self.skill.error.is_none(), |p| {
+                p.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .when(
+                            report.payload == Status::Missing
+                                || update
+                                || targets
+                                    .clone()
+                                    .any(|t| t.available && t.status == Status::Missing),
+                            |row| {
+                                let label = if update { "업데이트" } else { "설치" };
+                                row.child(button("install-skill", label).on_click(
+                                    cx.listener(|v, _, _, cx| v.skill_action(Action::Install, cx)),
+                                ))
+                            },
+                        )
+                        .when(
+                            managed
+                                || report
+                                    .integrations
+                                    .iter()
+                                    .any(|t| t.status == Status::Installed),
+                            |row| {
                                 row.child(button("uninstall-skill", "제거").on_click(
                                     cx.listener(|v, _, _, cx| {
                                         v.skill_action(Action::Uninstall, cx)
                                     }),
                                 ))
-                            })
-                            .when(is_conflict && !self.skill.confirm, |row| {
-                                row.child(button("force-skill", "덮어쓰기").on_click(cx.listener(
-                                    |v, _, _, cx| {
-                                        v.skill.confirm = true;
-                                        cx.notify();
-                                    },
-                                )))
-                            }),
-                    )
-                    .when(self.skill.confirm, |p| {
-                        p.child("충돌 항목을 백업하고 설치할까요?").child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(button("confirm-skill", "덮어쓰기 확인").on_click(
-                                    cx.listener(|v, _, _, cx| v.skill_action(Action::Force, cx)),
-                                ))
-                                .child(button("cancel-skill", "취소").on_click(cx.listener(
-                                    |v, _, _, cx| {
-                                        v.skill.confirm = false;
-                                        cx.notify();
-                                    },
-                                ))),
+                            },
                         )
-                    })
-                },
-            )
+                        .when(is_conflict && !self.skill.confirm, |row| {
+                            row.child(button("force-skill", "덮어쓰기").on_click(cx.listener(
+                                |v, _, _, cx| {
+                                    v.skill.confirm = true;
+                                    cx.notify();
+                                },
+                            )))
+                        }),
+                )
+                .when(self.skill.confirm, |p| {
+                    p.child("충돌 항목을 백업하고 설치할까요?").child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(button("confirm-skill", "덮어쓰기 확인").on_click(
+                                cx.listener(|v, _, _, cx| v.skill_action(Action::Force, cx)),
+                            ))
+                            .child(button("cancel-skill", "취소").on_click(cx.listener(
+                                |v, _, _, cx| {
+                                    v.skill.confirm = false;
+                                    cx.notify();
+                                },
+                            ))),
+                    )
+                })
+            })
     }
 
     fn skill_target(target: &Target) -> impl IntoElement {
         let name = match target.id.as_str() {
             "agents" => "공용 (omp · Codex)",
             "claude" => "Claude Code",
+            "herdr_plugin" => "Herdr 플러그인",
+            "herdr_mod" => "herdr-app 모드",
             other => other,
         };
-        let suffix = if target.available {
-            ""
-        } else {
-            " · skills 폴더 없음"
+        let suffix = match (target.available, target.reason.as_deref()) {
+            (_, Some("herdr not found")) => " · herdr 없음",
+            (_, Some("herdr-app mods directory not found")) => " · mods 폴더 없음",
+            (false, _) => " · skills 폴더 없음",
+            _ => "",
         };
         div()
             .flex()

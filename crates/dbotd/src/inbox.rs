@@ -109,12 +109,13 @@ impl Batch {
         self.keep = true;
     }
 
-    pub fn publish(self, text: &str) -> io::Result<(u64, String)> {
+    /// `from`: "user", or "task <id> <role>" for a message from another worker.
+    pub fn publish(self, from: &str, text: &str) -> io::Result<(u64, String)> {
         #[derive(Serialize)]
         struct Message<'a> {
             seq: u64,
             ts: u64,
-            from: &'static str,
+            from: &'a str,
             text: &'a str,
             files: &'a [String],
         }
@@ -122,7 +123,7 @@ impl Batch {
         let message = Message {
             seq,
             ts: crate::workspace::now_ms(),
-            from: "user",
+            from,
             text,
             files: &self.names,
         };
@@ -202,7 +203,7 @@ mod tests {
         let inbox = dir.path().join("inbox");
         let (seq, name) = Batch::stage(&inbox, &[src.to_str().unwrap().into()])
             .unwrap()
-            .publish("look")
+            .publish("user", "look")
             .unwrap();
         assert_eq!((seq, name.as_str()), (1, "0001.json"));
         let linked = fs::metadata(inbox.join("0001-screen_shot.png")).unwrap();

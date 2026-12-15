@@ -10,7 +10,9 @@ Launch **Dbot** from the application menu or run `dbot-gui`. The lower-left stat
 
 Open **에이전트 스킬** in the left rail, then click **설치**. Each agent row shows its installation status and link path. An agent's `skills` folder must already exist. Choose **업데이트** when a newer bundled skill is available, or **제거** to remove the managed copy and its links. A conflicting directory or link stays in place unless you confirm **덮어쓰기**. The previous entry is backed up and its path is shown.
 
-![Agent skill installed for the shared and Claude Code skill folders](img/skill-installed.png)
+The same button also sets up **Herdr 플러그인** (the terminal mission board) and **herdr-app 모드** (the desktop mission panel). Their rows show installed, missing, skipped, or conflict. The plugin needs `herdr` on `PATH`; the mod needs the Herdr app's `mods` directory.
+
+![Installation status for the agent skills, Herdr plugin, and herdr-app mod](img/skill-installed.png)
 
 [Before installation](img/skill-missing.png)
 

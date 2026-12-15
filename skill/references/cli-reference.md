@@ -21,9 +21,10 @@ Commands:
   reject   Reject a mission's plan; the planner runs again with the reason
   retry    Run a failed, blocked or stuck task again (a blocked mission resumes)
   answer   Answer a worker's question
-  send     Deliver a message and optional files to a running worker's inbox
+  send     Message a running worker's inbox (TARGET = task id), the lead (TARGET = lead), or every running task of a mission (--broadcast MISSION, TEXT only). Inside a worker ($DBOT_TASK) the message says which task sent it
   cancel   Cancel a mission and stop its workers
   tail     Print the recent output of a PTY session
+  watch    Live board of missions and tasks (approve, retry, cancel, attach); one snapshot when not on a terminal
   ws       Manage workspaces (a folder, its notes and its lead)
   chat     Talk to a workspace's lead; prints its reply
   usage    Show AI usage limits
@@ -204,17 +205,18 @@ Options:
 ## `dbot send --help`
 
 ```text
-Deliver a message and optional files to a running worker's inbox
+Message a running worker's inbox (TARGET = task id), the lead (TARGET = lead), or every running task of a mission (--broadcast MISSION, TEXT only). Inside a worker ($DBOT_TASK) the message says which task sent it
 
-Usage: dbot send [OPTIONS] <TASK> <TEXT>
+Usage: dbot send [OPTIONS] <TARGET TEXT>...
 
 Arguments:
-  <TASK>  
-  <TEXT>  
+  <TARGET TEXT>...  TARGET TEXT, or TEXT with --broadcast
 
 Options:
-      --file <PATH>  
-  -h, --help         Print help
+      --broadcast <MISSION>
+      --workspace <WORKSPACE>  The lead's workspace (w0); default: $DBOT_WORKSPACE, else the sender's
+      --file <PATH>
+  -h, --help                   Print help
 ```
 
 ## `dbot cancel --help`
@@ -243,6 +245,19 @@ Arguments:
 
 Options:
   -h, --help  Print help
+```
+
+## `dbot watch --help`
+
+```text
+Live board of missions and tasks (approve, retry, cancel, attach); one snapshot when not on a terminal
+
+Usage: dbot watch [OPTIONS]
+
+Options:
+      --mission <MISSION>    Only this mission (all its tasks, even when done)
+      --interval <INTERVAL>  Seconds between refreshes; daemon events refresh at once [default: 2]
+  -h, --help                 Print help
 ```
 
 ## `dbot ws --help`
@@ -298,9 +313,9 @@ Manage the bundled agent skill
 Usage: dbot skill [OPTIONS] <COMMAND>
 
 Commands:
-  status     Show the installed skill version and agent links
-  install    Install or update the bundled skill and its agent links
-  uninstall  Remove the managed skill and only the links that point to it
+  status     Show the installed skill version, agent links, and Herdr integrations
+  install    Install or update the bundled skill, agent links, and Herdr integrations
+  uninstall  Remove the managed skill and integrations and only their owned links
   help       Print this message or the help of the given subcommand(s)
 
 Options:
@@ -311,7 +326,7 @@ Options:
 ## `dbot skill status --help`
 
 ```text
-Show the installed skill version and agent links
+Show the installed skill version, agent links, and Herdr integrations
 
 Usage: dbot skill status [OPTIONS]
 
@@ -323,7 +338,7 @@ Options:
 ## `dbot skill install --help`
 
 ```text
-Install or update the bundled skill and its agent links
+Install or update the bundled skill, agent links, and Herdr integrations
 
 Usage: dbot skill install [OPTIONS]
 
@@ -336,7 +351,7 @@ Options:
 ## `dbot skill uninstall --help`
 
 ```text
-Remove the managed skill and only the links that point to it
+Remove the managed skill and integrations and only their owned links
 
 Usage: dbot skill uninstall [OPTIONS]
 

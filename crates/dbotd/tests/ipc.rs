@@ -967,3 +967,159 @@ fn concurrent_inbox_sends_publish_distinct_messages_and_notify_the_worker() {
     assert!(r["error"].as_str().unwrap().contains("not running"), "{r}");
     assert!(!inbox.join("0003.json").exists());
 }
+
+// ---- liveness and messaging ----
+
+/// The bundled fake worker in `mode` as the only agent, on a short `minute`.
+fn fake(mode: &str, minute_ms: u64) -> Config {
+    let mut cfg = config();
+    cfg.agents[0].cmd = [
+        "env",
+        &format!("DBOT_FAKE_MODE={mode}"),
+        "DBOT_FAKE_DELAY=0",
+        "sh",
+        dbotd::config::FAKE_WORKER,
+    ]
+    .map(Into::into)
+    .into();
+    cfg.minute = Duration::from_millis(minute_ms);
+    cfg
+}
+
+/// Polls the snapshot until `done` holds for mission 0.
+fn wait_until(c: &mut Client, done: impl Fn(&Value) -> bool) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let s = c.call(r#"{"op":"snapshot"}"#);
+        if done(&s["missions"][0]) {
+            return s;
+        }
+        assert!(Instant::now() < deadline, "never matched: {s}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn crashed_worker_is_retried_once_then_blocked_with_its_tail() {
+    use dbot_core::{MissionId, TaskId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let p = start_with(dir.path(), fake("crash", 600));
+    let mut c = Client::new(&p);
+    let r = c.call(r#"{"op":"create","title":"t","cwd":"/tmp"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let s = c.wait("blocked");
+    let tasks = s["missions"][0]["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2, "{s}");
+    assert_eq!(tasks[0]["status"], "retried");
+    assert!(
+        tasks[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("without result.json"),
+        "{s}"
+    );
+    assert_eq!(tasks[1]["status"], "blocked");
+    let summary = tasks[1]["result"]["summary"].as_str().unwrap();
+    assert!(summary.contains("without result.json"), "{s}");
+    let tail = std::fs::read_to_string(p.task_dir(MissionId(0), TaskId(1)).join("tail.txt"));
+    assert!(tail.unwrap().contains("fake crash output"));
+}
+
+#[test]
+fn silent_worker_gets_one_nudge_then_stalls() {
+    use dbot_core::{MissionId, TaskId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = fake("silent", 400);
+    cfg.idle_nudge_min = 1;
+    let p = start_with(dir.path(), cfg);
+    let mut c = Client::new(&p);
+    let r = c.call(r#"{"op":"create","title":"t","cwd":"/tmp"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let s = wait_until(&mut c, |m| m["tasks"][0]["status"] == "stalled");
+    let reason = s["missions"][0]["tasks"][0]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("idle"), "{s}");
+    let typed = p.task_dir(MissionId(0), TaskId(0)).join("typed");
+    // Several more sweeps: still the one nudge.
+    std::thread::sleep(Duration::from_millis(1200));
+    let typed = std::fs::read_to_string(typed).unwrap();
+    assert_eq!(typed.lines().count(), 1, "{typed}");
+    assert!(typed.contains("result.json"), "{typed}");
+    c.call(r#"{"op":"cancel","mission":0}"#);
+}
+
+/// Planner: two independent slices; impl: logs typed lines; others: done.
+const TEAM: &str = r#"d=$DBOT_TASK_DIR
+case $DBOT_ROLE in
+planner) r='{"status":"done","summary":"plan","slices":[{"name":"a","files":["a"]},{"name":"b","files":["b"]}]}' ;;
+impl) while IFS= read -r l; do printf '%s\n' "$l" >> "$d/notices"; done; exit ;;
+*) r='{"status":"done","summary":"ok"}' ;;
+esac
+printf '%s' "$r" > "$d/result.json.tmp" && mv "$d/result.json.tmp" "$d/result.json"; sleep 30"#;
+
+#[test]
+fn workers_message_each_other_and_the_lead() {
+    use dbot_core::{MissionId, TaskId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = with_lead(r#"echo "noted""#);
+    cfg.plan_approval = false;
+    cfg.agents[0].cmd = vec!["sh".into(), "-c".into(), TEAM.into(), "agent".into()];
+    let p = start_with(dir.path(), cfg);
+    let mut c = Client::new(&p);
+    create_ws(&mut c, json!({}));
+    let r = c.call(r#"{"op":"create","title":"t","workspace":"w0"}"#);
+    assert_eq!(r["ok"], true, "{r}");
+    let s = wait_until(&mut c, |m| {
+        let tasks = m["tasks"].as_array().unwrap();
+        let running = |t: &&Value| t["role"] == "impl" && t["status"] == "running";
+        tasks.iter().filter(running).count() == 2
+    });
+    let ids: Vec<u64> = s["missions"][0]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["role"] == "impl")
+        .map(|t| t["id"].as_u64().unwrap())
+        .collect();
+    let (a, b) = (ids[0], ids[1]);
+    let notices = |t: u64| {
+        let f = p.task_dir(MissionId(0), TaskId(t as u32)).join("notices");
+        std::fs::read_to_string(f).unwrap_or_default()
+    };
+    let wait_notices = |t: u64, n: usize| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while notices(t).lines().count() < n {
+            assert!(Instant::now() < deadline, "task {t}: {}", notices(t));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    // Task to task: the recipient sees the sender.
+    let r = c.call(&json!({"op":"send","task":b,"from":a,"text":"hello"}).to_string());
+    assert_eq!(r["ok"], true, "{r}");
+    wait_notices(b, 1);
+    assert!(notices(b).starts_with(&format!("[from task {a} impl] Inbox message 0001")));
+    let inbox = p
+        .task_dir(MissionId(0), TaskId(b as u32))
+        .join("inbox/0001.json");
+    let m: Value = serde_json::from_slice(&std::fs::read(inbox).unwrap()).unwrap();
+    assert_eq!(m["from"], format!("task {a} impl"));
+
+    // Broadcast skips the sender.
+    let r = c.call(&json!({"op":"send","broadcast":0,"from":a,"text":"all"}).to_string());
+    assert_eq!(r["sent"], 1, "{r}");
+    wait_notices(b, 2);
+    assert_eq!(notices(a), "");
+
+    // To the lead of the sender's workspace, through the chat queue.
+    let r = c.call(&json!({"op":"send","lead":true,"from":a,"text":"done soon"}).to_string());
+    assert_eq!(r["ok"], true, "{r}");
+    let want = format!("[from task {a} impl] done soon");
+    wait_history(&mut c, "w0", |h| texts(h, "user").contains(&want));
+
+    let r = c.call(&json!({"op":"send","task":b,"lead":true,"text":"x"}).to_string());
+    assert_eq!(r["ok"], false, "{r}");
+    c.call(r#"{"op":"cancel","mission":0}"#);
+}

@@ -5,6 +5,8 @@ description: Delegate or 위임 coding work with Dbot. Use for parallel workers,
 
 # Delegate with Dbot
 
+If you installed this skill by copying or linking `skill/`, run `dbot skill install` once. It is idempotent and wires the Herdr plugin and desktop mod when available. Check `dbot skill status`; leave conflicts in place unless the user approves replacing them.
+
 - **`run`** — one scoped task. Blocks for the result unless detached. Use separate runs for independent slices.
 - **`mission`** — an outcome that needs planning, approval, parallel implementation, and QA/rework.
 - **`chat`** — a conversation with a workspace lead (BOT), including asking it to create a mission. Use the desktop chat when you want to watch the graph or inspect workers.
@@ -12,6 +14,7 @@ description: Delegate or 위임 coding work with Dbot. Use for parallel workers,
 Before heavy work, check usage and choose an `--agent` and `--model` with headroom. Use explicit model selection if the CLI's default or configured difficulty route will not do.
 
 ```sh
+dbot skill status
 dbot usage
 dbot run 'Write hello.txt containing hi; report the path' --cwd "$root/demo"
 ```
@@ -44,10 +47,11 @@ For the next turn, repeat `--worker parser` with the new prompt and original `--
 ## Coordinate and recover
 
 - Use `dbot status` to find mission/run IDs, task IDs, and pending asks. They are not interchangeable.
-- `dbot send TASK 'Inspect this screenshot' --file PATH` sends a regular file to a **running** task. Repeat `--file` for multiple files and use absolute paths. A print-mode worker reads its inbox between steps.
+- `dbot send TASK 'Inspect this screenshot' --file PATH` sends a regular file to a running task. Repeat `--file` for multiple files and use absolute paths. Use `dbot send lead TEXT --workspace w0` for the lead or `dbot send --broadcast MISSION TEXT` for a mission's running workers.
 - Inside a worker, `dbot ask 'Use tabs or spaces?'` blocks and prints the response. From outside, use `dbot answer TASK 'Use spaces'` with the task ID from status.
 - Inspect a mission's plan and get approval before `dbot approve MISSION`. Use `dbot reject MISSION 'Keep the regression test in scope'` when it needs changes.
 - Use `dbot retry TASK` to retry a failed, blocked, or stalled task. `dbot cancel ID` stops a mission or solo run. Prefer fixing the cause before retrying.
+- `dbot watch` opens the live board, also available from `herdr plugin action invoke dbot.watch.status`. Use `dbot watch --mission ID` for one mission and `hc read dbot-tTASK` for a Herdr worker's output.
 
 [CLI reference](references/cli-reference.md) · [Worker result, ask and inbox contract](references/result-contract.md)
 

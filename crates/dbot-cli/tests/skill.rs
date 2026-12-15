@@ -21,14 +21,18 @@ impl Home {
         self.0.path().join(relative)
     }
 
-    fn run(&self, args: &[&str]) -> Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_dbot"))
-            .env("HOME", self.0.path())
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_dbot"));
+        cmd.env("HOME", self.0.path())
             .env("XDG_DATA_HOME", self.path("data"))
-            .args(["skill", "--json"])
-            .args(args)
-            .output()
-            .unwrap();
+            .env("HERDR_APP_HOME", self.path("herdr-app"))
+            .env("PATH", self.path("bin"))
+            .args(["skill", "--json"]);
+        cmd
+    }
+
+    fn run(&self, args: &[&str]) -> Value {
+        let out = self.command().args(args).output().unwrap();
         assert!(
             out.status.success(),
             "{}",
@@ -91,6 +95,84 @@ fn bundled_files_match_checkout_and_install_is_idempotent() {
     for p in [".agents/skills/dbot", ".claude/skills/dbot"] {
         assert!(!home.path(p).is_symlink());
     }
+}
+
+#[test]
+fn bundled_integrations_match_checkout_when_herdr_is_absent() {
+    let home = Home::new();
+    let report = home.run(&["install"]);
+    assert_eq!(report["integrations"][0]["reason"], "herdr not found");
+    assert_eq!(report["integrations"][0]["status"], "skipped");
+    assert_eq!(report["integrations"][1]["status"], "skipped");
+    let root = home.path("data/dbot/integrations");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations");
+    let reference = [
+        "herdr-plugin/herdr-plugin.toml",
+        "herdr-plugin/README.md",
+        "herdr-app-mod/README.md",
+        "herdr-app-mod/dbot/.gitignore",
+        "herdr-app-mod/dbot/mod.json",
+        "herdr-app-mod/dbot/main.js",
+    ];
+    assert_eq!(files(&root, &root).len(), reference.len() + 1);
+    for name in reference {
+        assert_eq!(
+            fs::read(root.join(name)).unwrap(),
+            fs::read(checkout.join(name)).unwrap(),
+            "{name}"
+        );
+    }
+    home.run(&["uninstall"]);
+    assert!(!root.exists());
+}
+
+#[test]
+fn foreign_mod_is_preserved_until_forced_and_removed_only_after_ours_is_linked() {
+    let home = Home::new();
+    let module = home.path("herdr-app/mods/dbot");
+    fs::create_dir_all(&module).unwrap();
+    fs::write(module.join("user.js"), "foreign").unwrap();
+    assert_eq!(
+        home.run(&["install"])["integrations"][1]["status"],
+        "conflict"
+    );
+    assert_eq!(
+        home.run(&["uninstall"])["integrations"][1]["status"],
+        "conflict"
+    );
+    let report = home.run(&["install", "--force"]);
+    assert_eq!(report["integrations"][1]["status"], "installed");
+    let backup = PathBuf::from(report["integrations"][1]["backup"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(backup.join("user.js")).unwrap(),
+        "foreign"
+    );
+    assert_eq!(
+        fs::read_link(&module).unwrap(),
+        home.path("data/dbot/integrations/herdr-app-mod/dbot")
+    );
+    home.run(&["uninstall"]);
+    assert!(!module.is_symlink());
+    assert!(backup.join("user.js").exists());
+}
+
+#[test]
+fn uninstall_preserves_a_manually_linked_mod_at_the_bundled_path() {
+    let home = Home::new();
+    home.run(&["install"]);
+    let module = home.path("herdr-app/mods/dbot");
+    fs::create_dir_all(module.parent().unwrap()).unwrap();
+    symlink(
+        home.path("data/dbot/integrations/herdr-app-mod/dbot"),
+        &module,
+    )
+    .unwrap();
+    assert_eq!(
+        home.run(&["install"])["integrations"][1]["status"],
+        "installed"
+    );
+    home.run(&["uninstall"]);
+    assert!(module.join("mod.json").is_file());
 }
 
 #[test]

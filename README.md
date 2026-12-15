@@ -1,6 +1,6 @@
 # Dbot
 
-Dbot delegates coding tasks to omp, Claude Code, or Codex. Run a single task, run independent workers in parallel, or chat with a workspace lead in the desktop app and approve a mission before workers implement it. The daemon uses Orca tabs when available and PTYs otherwise.
+Dbot delegates coding tasks to omp, Claude Code, or Codex. Run a single task, run independent workers in parallel, or chat with a workspace lead in the desktop app and approve a mission before workers implement it.
 
 ```mermaid
 flowchart LR
@@ -11,6 +11,37 @@ flowchart LR
   QA -->|Rework within limit| Impl
   QA -->|Limit reached| Blocked
 ```
+
+Workers run in herdr-core terminals when its server is up, else in Orca terminal tabs when
+Orca is running (either way you watch them live), otherwise in PTYs owned by the daemon.
+Workers report only through `result.json` / `ask.json` in their task directory; the engine
+never parses their terminal output.
+
+### herdr backend
+
+`backend = "auto"` tries herdr → Orca → PTY: herdr when `$HC_SOCKET` (or
+`$XDG_RUNTIME_DIR/herdr-core/default.sock`) exists and `hc ls` answers within 2 s (dbot
+never starts a herdr-core server itself; `backend = "herdr"` does via `hc`). Each worker
+is a terminal named `dbot-t<task id>` (the task's `id` in `dbot status --json`, which also
+shows it as `terminal`), started with `hc connect` → `terminal.run` so the worker env
+(`DBOT_*`, `PATH`) rides on top of the core's. Labels on every terminal:
+
+| label | value |
+| --- | --- |
+| `dbot` | `1` |
+| `dbot_mission` | mission id |
+| `dbot_task` | task id |
+| `dbot_role` | `planner`, `recon`, `impl`, `qa_verify`, `qa_review` |
+| `dbot_round` | QA rework round |
+| `dbot_slice` | slice index (impl only) |
+
+Watch one with `hc attach dbot-t<id>` (ctrl+\ detaches), list them with
+`hc ls --all --label dbot=1`. Finished terminals stay listed for `hc read` / `dbot tail`;
+cancelling a mission kills and removes its terminals (`hc rm`). Liveness comes from one
+`hc ls --all` per sweep (`live` = alive). Idle nudges use herdr's agent status there: an
+agent shown `working` counts as active; otherwise its idle time runs from the last change of
+its status or turn. A program herdr detects no agent in (status `null`) gets no idle
+nudges, only `task_timeout_min`.
 
 ## Install
 
@@ -28,7 +59,9 @@ Prebuilt Linux x86_64: download `Dbot-<version>-x86_64.AppImage` from [Releases]
 
 To install the bundled skill from the AppImage, open **에이전트 스킬 → 설치**, or run `./Dbot-….AppImage dbot skill install`. For a release tarball, run `./dbot skill install`. The skill lives in `$XDG_DATA_HOME/dbot/skill` (default `~/.local/share/dbot/skill`); links are added to existing `~/.agents/skills` (omp and [Codex](https://developers.openai.com/codex/skills)) and `~/.claude/skills`. Foreign entries, including earlier checkout links, are reported as conflicts and left untouched unless you confirm **덮어쓰기** or pass `--force`; replacement preserves a backup and reports its path.
 
-If the skill storage directory itself contains unmanaged files, move it to a backup location before installing. `--force` only replaces conflicting agent links or directories; it does not discard unmanaged storage.
+If the skill storage directory itself contains unmanaged files, move it to a backup location before installing the skill files. Herdr setup still runs. `--force` replaces conflicting registrations and links; it does not discard unmanaged storage.
+
+Skill install also links the Herdr `dbot.watch` plugin and, when its `mods` directory exists, the herdr-app `dbot` mod. Bundled files live in `$XDG_DATA_HOME/dbot/integrations`. The plugin opens the live board with `herdr plugin action invoke dbot.watch.status`; the app adds a mission panel. `dbot skill status` reports each separately. Missing Herdr installations are skipped; foreign plugins or mods are left alone without `--force`.
 
 When developing the skill, rebuild `dbot` and run `target/release/dbot skill install` to refresh the installed copy. `dbot skill status` shows the version and links, and `dbot skill uninstall` removes the managed copy and links.
 
@@ -46,17 +79,64 @@ dbot-gui
 
 **Trust boundary:** workers run with tool approvals disabled. Instructions not to push, SSH, or deploy are not sandbox controls. Use a trusted folder or worktree and review the diff.
 
+## File inbox and attachments
+
+```sh
+dbot send 0 "Review this screenshot" --file /tmp/screen.png
+dbot send lead "slice b changes the API" --workspace w0
+dbot send --broadcast 0 "main is red, hold commits"
+dbot chat w0 "What does this show?" --file /tmp/screen.png --file /tmp/context.txt
+```
+
+Targets: a task id (any started, unfinished task), `lead` (the lead chat of `--workspace`,
+else `$DBOT_WORKSPACE`, else the sending worker's workspace; it is queued like a chat message
+and refused when the lead's queue is full), or `--broadcast MISSION` (every running task of
+the mission except the sender). Workers get `dbot` on their `PATH`; run inside a worker
+(`$DBOT_TASK` set), the message is marked `[from task <id> <role>]` (its JSON `from` says
+the same), otherwise `[from user]`. `send` saves an inbox message, then notifies the
+worker's terminal. `answer` still replies directly to an outstanding question.
+Repeat `--file` up to 16 times: use absolute paths to regular files, not symlinks.
+The daemon first tries a hard link, then copies if linking is unavailable. A hard-linked
+attachment shares the original inode: do not edit the original in place if you want to
+preserve what you sent.
+
+- Worker inbox: `missions/<m>/tasks/<t>/inbox/` under `$XDG_STATE_HOME/dbot/`. Each
+  `NNNN.json` records text and the names of files stored alongside it.
+- Lead chat: `workspaces/<w>/files/` under the same state directory. Saved paths appear in
+  `chat.jsonl` and in the lead's prompt. Codex also receives `-i` for each supported image.
+  A custom `lead_cmd` instead receives a JSON array in `DBOT_LEAD_FILES` when files are attached.
+- The desktop chat and worker inbox accept a file picker, drag-and-drop, and clipboard images.
+  Pasted images are staged under `$XDG_RUNTIME_DIR/dbot/paste/` (state dir fallback).
+  Worker `result.json` can list attachments in `files` (absolute paths or relative to the
+  task dir). The desktop result tab shows image thumbnails and file buttons.
+- Fake daemon: set `DBOT_FAKE_WAIT_INBOX=1` to make the fake planner wait for one inbox
+  message and copy its attachments to its working directory (requires `jq`).
+  `DBOT_FAKE_MODE=crash` exits without a result; `silent` prints nothing and never finishes.
+
+## Liveness
+
+The daemon checks workers every 15 s while work is active. A mission worker whose process
+or terminal is gone without `result.json` is retried once in a fresh session; a second crash
+blocks the task with "worker exited without result.json". A worker silent for
+`idle_nudge_min` gets one typed reminder to write its result; silent as long again, it is
+stalled ("idle Nm") and `timeout_action` applies. `task_timeout_min` stays the absolute cap.
+A task that stalls, crashes, fails or is blocked gets its last 40 output lines in
+`tail.txt`; `dbot status` shows the reason and the end of that tail, and the retry's prompt
+carries the reason. Tasks found running after a daemon restart are marked stalled, not
+retried.
+
 ## Configuration
 
 All keys are optional in `$XDG_CONFIG_HOME/dbot/config.toml` (default `~/.config/dbot/config.toml`). Invalid TOML, unknown keys, and unknown configured agents stop startup.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `backend` | `"auto"` | Orca when running, otherwise `pty`; set `"pty"` or `"orca"` explicitly. |
+| `backend` | `"auto"` | Try Herdr, then Orca, then PTY; set `"herdr"`, `"orca"` or `"pty"` explicitly. |
 | `max_workers` | `4` | Concurrent solo runs daemon-wide; slice limit per mission. |
 | `max_rounds` | `3` | QA rework rounds before blocking. |
 | `task_timeout_min` | `45` | Task timeout in minutes. |
 | `timeout_action` | `"mark"` | Mark stalled, or set `"kill"` to stop and block. |
+| `idle_nudge_min` | `10` | Silence before a mission-worker reminder, then stall after another interval (`0` disables). |
 | `plan_approval` | `true` | Require plan approval before recon. |
 | `impl_agent` | `"omp"` | Agent for roles other than QA review. |
 | `review_agent` | `"codex"` | Agent for QA review. |
@@ -73,10 +153,10 @@ Built-in worker commands: `omp --auto-approve`, `claude --dangerously-skip-permi
 
 ## Troubleshooting
 
-- **`omp` not found in service PATH:** launch the installer from a shell where `command -v omp` works. The installer records the directories of `omp`, `claude`, and `codex` in the service PATH.
+- **`omp` or `hc` not found in service PATH:** launch the installer from a shell that finds the command. It records the directories of `omp`, `claude`, `codex`, and `hc` in the service PATH.
 - **Socket missing:** check `systemctl --user status dbotd` and `journalctl --user -u dbotd`. Socket: `$XDG_RUNTIME_DIR/dbot.sock`, falling back to `$XDG_STATE_HOME/dbot/dbot.sock` (default `~/.local/state/dbot/dbot.sock`). GUI and daemon must use the same environment.
 - **429 / rate limit:** check `dbot usage`; in desktop session settings choose a model with headroom. The change applies to new worker sessions, not existing named workers.
-- **Orca not running:** `backend = "auto"` falls back to PTY; use `backend = "pty"` if you do not want Orca. When using Orca, register the working folder in an Orca workspace.
+- **Herdr or Orca not running:** `backend = "auto"` falls back to PTY; use `backend = "pty"` to select it explicitly. For Orca, register the working folder in an Orca workspace.
 
 ## Performance
 
@@ -96,3 +176,18 @@ Local X11 measurements with the real daemon (focused / unfocused):
 | Blocked `dbot wait` client | No polling; CPU ≤ 1 tick per 10 s. |
 | Idle GUI, focused or unfocused | Live GPUI gate: PSS ≤ 100 MiB after 60 s; CPU ≤ 1% over 30 s. Automatic usage refresh no more than every 120 s, only while its panel is visible on the active window. |
 | Event fan-out | One shared `Rc<str>` payload per broadcast, no per-subscriber payload copy. |
+
+## State and data
+
+- `$XDG_STATE_HOME/dbot/missions/<m>/events.jsonl`: event log, one JSON object per line with
+  `ts` (unix ms); the daemon replays it on start.
+- `$XDG_STATE_HOME/dbot/missions/<m>/tasks/<t>/`: `prompt.md`, `result.json`, `ask.json`.
+  An unparseable result is moved to `result.bad.json` and the worker is asked to rewrite it
+  (twice, then the task fails). An answered question becomes `ask.answered.json`.
+  `tail.txt` holds the worker's last output when the task stalled, crashed or ended badly.
+- `$XDG_RUNTIME_DIR/dbot.sock` (mode 0600): line-delimited JSON API used by the CLI. Without
+  `XDG_RUNTIME_DIR` it is `$XDG_STATE_HOME/dbot/dbot.sock` (state dir 0700). SIGTERM/SIGINT
+  remove it.
+- `$XDG_STATE_HOME/dbot/workspaces/<w>/`: `workspace.json`, `chat.jsonl` (`ts`, `role`, `text`,
+  `mission?`), `lead/` (the lead's session, `brief.md`, `stderr.log`).
+- `$XDG_DATA_HOME/dbot/worktrees/<w>-<branch>/`: worktrees made by `ws create --branch`.

@@ -8,6 +8,8 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 
+mod herdr;
+
 const FILES: &[(&str, &str)] = &[
     ("SKILL.md", include_str!("../../../skill/SKILL.md")),
     (
@@ -31,17 +33,17 @@ pub struct Skill {
     action: Action,
 }
 
-#[derive(Subcommand)]
+#[derive(Clone, Copy, Subcommand)]
 enum Action {
-    /// Show the installed skill version and agent links.
+    /// Show the installed skill version, agent links, and Herdr integrations.
     Status,
-    /// Install or update the bundled skill and its agent links.
+    /// Install or update the bundled skill, agent links, and Herdr integrations.
     Install {
         /// Replace conflicting entries, moving them to backups first.
         #[arg(long)]
         force: bool,
     },
-    /// Remove the managed skill and only the links that point to it.
+    /// Remove the managed skill and integrations and only their owned links.
     Uninstall,
 }
 
@@ -60,14 +62,31 @@ impl Skill {
             backup: None,
         });
         let mut bundle = Bundle {
-            version: version(),
+            version: version(FILES),
             location,
             targets,
         };
-        match bundle
-            .apply(data, self.action)
-            .and_then(|()| bundle.status())
-        {
+        let report = (|| {
+            // Serialize writes across the skill, the integration bundle, and their links.
+            if matches!(self.action, Action::Install { .. }) {
+                fs::create_dir_all(data)?;
+            }
+            let lock = if matches!(self.action, Action::Status) {
+                None
+            } else {
+                optional(File::open(data))?
+            };
+            if let Some(lock) = &lock {
+                lock.lock()?;
+            }
+            bundle.apply(data, self.action)?;
+            let mut report = bundle.status()?;
+            let (integrations, update) = herdr::Herdr::new(data, &home).apply(self.action)?;
+            report["integrations"] = integrations;
+            report["integrations_update"] = json!(update);
+            Ok::<_, io::Error>(report)
+        })();
+        match report {
             Ok(report) if self.json => println!("{report}"),
             Ok(report) => {
                 println!(
@@ -75,12 +94,18 @@ impl Skill {
                     bundle.location.display(),
                     report["payload"].as_str().unwrap_or_default()
                 );
-                for row in report["targets"].as_array().into_iter().flatten() {
+                for row in ["targets", "integrations"]
+                    .iter()
+                    .flat_map(|key| report[key].as_array().into_iter().flatten())
+                {
                     println!(
                         "{}: {}",
                         row["path"].as_str().unwrap_or_default(),
                         row["status"].as_str().unwrap_or_default()
                     );
+                    if let Some(reason) = row["reason"].as_str() {
+                        println!("  {reason}");
+                    }
                     if let Some(backup) = row["backup"].as_str() {
                         println!("  backup: {backup}");
                     }
@@ -98,6 +123,7 @@ enum Status {
     Installed,
     Outdated,
     Conflict,
+    Skipped,
 }
 
 impl Status {
@@ -107,6 +133,7 @@ impl Status {
             Self::Installed => "installed",
             Self::Outdated => "outdated",
             Self::Conflict => "conflict",
+            Self::Skipped => "skipped",
         }
     }
 }
@@ -122,20 +149,9 @@ impl Bundle {
         if matches!(action, Action::Status) {
             return Ok(());
         }
-        if matches!(action, Action::Install { .. }) {
-            fs::create_dir_all(data)?;
-        }
-        // Serialize installs and removals without leaving a lock file behind.
-        let lock = optional(File::open(data))?;
-        if let Some(lock) = &lock {
-            lock.lock()?;
-        }
         let (payload, _) = self.payload()?;
         if payload == Status::Conflict {
-            return Err(io::Error::other(format!(
-                "not a managed skill directory: {}",
-                self.location.display()
-            )));
+            return Ok(());
         }
         match action {
             Action::Status => unreachable!(),
@@ -154,9 +170,7 @@ impl Bundle {
                     }
                 }
                 if payload != Status::Missing {
-                    let stage = tempfile::tempdir_in(data)?;
-                    fs::rename(&self.location, stage.path().join("old"))?;
-                    stage.close()?;
+                    remove_tree(&self.location)?;
                 }
             }
         }
@@ -164,50 +178,78 @@ impl Bundle {
     }
 
     fn install_payload(&self, data: &Path, replace: bool) -> io::Result<()> {
-        let stage = tempfile::tempdir_in(data)?;
-        let staged = stage.path().join("skill");
-        fs::create_dir(&staged)?;
-        fs::create_dir(staged.join("references"))?;
-        for (path, text) in FILES {
-            fs::write(staged.join(path), text)?;
-        }
-        fs::write(staged.join("VERSION"), &self.version)?;
-        let flags = if replace {
-            libc::RENAME_EXCHANGE
-        } else {
-            libc::RENAME_NOREPLACE
-        };
-        rename(&staged, &self.location, flags)?;
-        stage.close()
+        debug_assert_eq!(self.location.parent(), Some(data));
+        install_tree(&self.location, &self.version, FILES, replace, |_| Ok(()))
     }
 
     fn payload(&self) -> io::Result<(Status, Option<String>)> {
-        let Some(meta) = optional(fs::symlink_metadata(&self.location))? else {
-            return Ok((Status::Missing, None));
-        };
-        if !meta.is_dir() {
-            return Ok((Status::Conflict, None));
-        }
-        let Some(version) = read_version(&self.location.join("VERSION"))? else {
-            return Ok((Status::Conflict, None));
-        };
-        let current = version == self.version
-            && FILES.iter().all(|(path, text)| {
-                let file = self.location.join(path);
-                fs::symlink_metadata(&file)
-                    .is_ok_and(|m| m.is_file() && m.len() == text.len() as u64)
-                    && fs::read(file).is_ok_and(|bytes| bytes == text.as_bytes())
-            });
-        Ok((
-            if current {
-                Status::Installed
-            } else {
-                Status::Outdated
-            },
-            Some(version),
-        ))
+        payload(&self.location, &self.version, FILES)
     }
+}
 
+fn install_tree(
+    path: &Path,
+    tag: &str,
+    files: &[(&str, &str)],
+    replace: bool,
+    extras: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let parent = path.parent().expect("bundle inside dbot data");
+    let stage = tempfile::tempdir_in(parent)?;
+    let staged = stage.path().join("bundle");
+    for (name, text) in files {
+        let file = staged.join(name);
+        fs::create_dir_all(file.parent().expect("file inside bundle"))?;
+        fs::write(file, text)?;
+    }
+    fs::write(staged.join("VERSION"), tag)?;
+    extras(&staged)?;
+    let flags = if replace {
+        libc::RENAME_EXCHANGE
+    } else {
+        libc::RENAME_NOREPLACE
+    };
+    rename(&staged, path, flags)?;
+    stage.close()
+}
+
+fn remove_tree(path: &Path) -> io::Result<()> {
+    let stage = tempfile::tempdir_in(path.parent().expect("bundle inside dbot data"))?;
+    fs::rename(path, stage.path().join("old"))?;
+    stage.close()
+}
+
+fn payload(
+    location: &Path,
+    tag: &str,
+    files: &[(&str, &str)],
+) -> io::Result<(Status, Option<String>)> {
+    let Some(meta) = optional(fs::symlink_metadata(location))? else {
+        return Ok((Status::Missing, None));
+    };
+    if !meta.is_dir() {
+        return Ok((Status::Conflict, None));
+    }
+    let Some(version) = read_version(&location.join("VERSION"))? else {
+        return Ok((Status::Conflict, None));
+    };
+    let current = version == tag
+        && files.iter().all(|(path, text)| {
+            let file = location.join(path);
+            fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.len() == text.len() as u64)
+                && fs::read(file).is_ok_and(|bytes| bytes == text.as_bytes())
+        });
+    Ok((
+        if current {
+            Status::Installed
+        } else {
+            Status::Outdated
+        },
+        Some(version),
+    ))
+}
+
+impl Bundle {
     fn status(&self) -> io::Result<Value> {
         let (payload, installed_version) = self.payload()?;
         let targets = self
@@ -272,12 +314,12 @@ impl Target {
         ))
     }
 
-    fn install(&mut self, location: &Path, force: bool) -> io::Result<()> {
+    fn install(&mut self, location: &Path, force: bool) -> io::Result<bool> {
         if !self.parent().is_dir() {
-            return Ok(());
+            return Ok(false);
         }
         match self.points_to(location)? {
-            None => symlink(location, &self.path),
+            None => symlink(location, &self.path).map(|()| true),
             Some(false) if force => {
                 // Keep the previous entry outside the agent's skill search tree.
                 let agent_home = self.parent().parent().expect("skills inside agent home");
@@ -288,9 +330,9 @@ impl Target {
                 symlink(location, &previous)?;
                 rename(&previous, &self.path, libc::RENAME_EXCHANGE)?;
                 self.backup = Some(stage.keep().join("dbot"));
-                Ok(())
+                Ok(true)
             }
-            _ => Ok(()),
+            _ => Ok(false),
         }
     }
 }
@@ -340,9 +382,9 @@ fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
     }
 }
 
-fn version() -> String {
+fn version(files: &[(&str, &str)]) -> String {
     // Stable FNV-1a over file names and contents (Markdown may contain newlines).
-    let hash = FILES
+    let hash = files
         .iter()
         .flat_map(|(path, text)| path.bytes().chain([0]).chain(text.bytes()).chain([0]))
         .fold(0xcbf29ce484222325u64, |hash, byte| {
@@ -359,7 +401,7 @@ mod tests {
     fn foreign_payload_is_never_replaced_and_a_previous_version_is_outdated() {
         let root = tempfile::tempdir().unwrap();
         let mut bundle = Bundle {
-            version: version(),
+            version: version(FILES),
             location: root.path().join("skill"),
             targets: TARGETS.map(|(id, dir)| Target {
                 id,
@@ -371,12 +413,11 @@ mod tests {
         let user_file = bundle.location.join("user.md");
         fs::write(&user_file, "foreign").unwrap();
         assert!(bundle.payload().unwrap().0 == Status::Conflict);
-        assert!(
-            bundle
-                .apply(root.path(), Action::Install { force: true })
-                .is_err()
-        );
-        assert!(bundle.apply(root.path(), Action::Uninstall).is_err());
+        bundle
+            .apply(root.path(), Action::Install { force: true })
+            .unwrap();
+        bundle.apply(root.path(), Action::Uninstall).unwrap();
+        assert_eq!(bundle.status().unwrap()["payload"], "conflict");
         assert_eq!(fs::read_to_string(user_file).unwrap(), "foreign");
 
         fs::write(bundle.location.join("VERSION"), "0.0.1+0000000000000000\n").unwrap();

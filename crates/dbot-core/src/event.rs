@@ -44,9 +44,12 @@ pub enum Event {
         task: TaskId,
         result: WorkerResult,
     },
-    /// Task exceeded its time limit. Not killed; a late result is still accepted.
+    /// Task over its time limit or idle after a nudge (`reason`). Not killed; a late
+    /// result is still accepted.
     TaskStalled {
         task: TaskId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<Box<str>>,
     },
     AskRaised {
         task: TaskId,
@@ -66,9 +69,12 @@ pub enum Event {
         mission: MissionId,
         reason: Box<str>,
     },
-    /// The task is superseded by a new attempt (`dbot retry`).
+    /// The task is superseded by a new attempt (`dbot retry`, or the engine after the
+    /// worker crashed: `reason`).
     TaskRetried {
         task: TaskId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<Box<str>>,
     },
 }
 
@@ -145,7 +151,14 @@ mod tests {
                 task: t,
                 result: full_result(),
             },
-            Event::TaskStalled { task: t },
+            Event::TaskStalled {
+                task: t,
+                reason: Some("idle 20m".into()),
+            },
+            Event::TaskStalled {
+                task: t,
+                reason: None,
+            },
             Event::AskRaised {
                 task: t,
                 question: "q?".into(),
@@ -157,7 +170,14 @@ mod tests {
                 mission: m,
                 reason: "split b".into(),
             },
-            Event::TaskRetried { task: t },
+            Event::TaskRetried {
+                task: t,
+                reason: None,
+            },
+            Event::TaskRetried {
+                task: t,
+                reason: Some("worker exited without result.json".into()),
+            },
         ];
         for ev in all {
             let s = serde_json::to_string(&ev).unwrap();

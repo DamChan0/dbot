@@ -301,6 +301,27 @@ impl Dbot {
                 status_label(t.status),
                 t.round
             )))
+            .when_some(t.terminal.as_ref(), |p, terminal| {
+                p.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child(format!("hc attach {terminal}")),
+                )
+            })
+            .when(
+                matches!(t.status, TaskStatus::Stalled | TaskStatus::Retried),
+                |p| {
+                    p.when_some(t.reason.as_ref(), |p, reason| {
+                        p.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .child(reason.to_string()),
+                        )
+                    })
+                },
+            )
             .when_some(t.ask.as_deref(), |p, q| {
                 p.child(
                     div()

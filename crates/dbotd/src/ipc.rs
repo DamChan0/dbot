@@ -133,9 +133,18 @@ pub enum Req {
         #[serde(default)]
         force: bool,
     },
-    /// Publish a message in a running worker's inbox and notify its session.
+    /// A message to running workers' inboxes (their sessions get a notice), or to a
+    /// workspace's lead chat. One target: `task`, `lead` or `broadcast`.
     Send {
-        task: TaskId,
+        task: Option<TaskId>,
+        /// The lead of `workspace`, else of the sending task's workspace.
+        #[serde(default)]
+        lead: bool,
+        workspace: Option<WsId>,
+        /// Every running task of this mission except the sender.
+        broadcast: Option<MissionId>,
+        /// The sending worker's task (`DBOT_TASK`); absent = the user.
+        from: Option<TaskId>,
         text: Box<str>,
         #[serde(default)]
         files: Vec<Box<str>>,

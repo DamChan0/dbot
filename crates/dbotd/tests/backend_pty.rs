@@ -61,9 +61,9 @@ async fn pty_spawn_echo_and_exit() {
     assert!(String::from_utf8_lossy(&out).contains("hi there"));
     assert_eq!(&*how, "exited with code 0");
     let mut tail = Vec::new();
-    b.tail(s, &mut tail).unwrap();
+    b.tail(s, &mut tail).await.unwrap();
     assert!(String::from_utf8_lossy(&tail).contains("hi there"));
-    assert!(b.tail(SessionId(99), &mut tail).is_err());
+    assert!(b.tail(SessionId(99), &mut tail).await.is_err());
 }
 
 #[tokio::test]
@@ -123,5 +123,5 @@ async fn pty_stop_kills_the_process_group() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     // The ring survives for `tail`.
-    assert!(b.tail(s, &mut Vec::new()).is_ok());
+    assert!(b.tail(s, &mut Vec::new()).await.is_ok());
 }

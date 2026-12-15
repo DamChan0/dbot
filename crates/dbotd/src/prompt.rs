@@ -96,7 +96,10 @@ pub fn render(role: Role, ctx: &PromptCtx<'_>, out: &mut String) {
         out,
         "\n## Inbox\nYour inbox is `{dir}/inbox/`. When a line says `Inbox message`, read the \
          indicated JSON and the files it lists in the same directory (open images with your \
-         file/image reading tool), then continue your task.\n"
+         file/image reading tool), then continue your task. `[from task N role]` marks a \
+         message from another worker.\nTo coordinate, sparingly: `dbot send <task> \"...\"` \
+         (task ids from `dbot status`), `dbot send lead \"...\"`, or \
+         `dbot send --broadcast $DBOT_MISSION \"...\"`.\n"
     );
     if ctx.solo.is_some() {
         out.push_str("This worker runs in print mode. Check the inbox between steps and before finishing; messages are written there without terminal notifications.\n");

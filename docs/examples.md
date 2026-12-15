@@ -161,3 +161,39 @@ mission m0: 계획 승인 대기
 ```
 
 [See the native mission card and graph](img/mission.png). Select **계획 승인**, check the live worker graph, and wait for **완료**. A [standalone run](img/solo-run.png) such as `dbot run 'fake:ask' --cwd "$root/demo" --detach` appears under **단독 실행** instead.
+
+## 8. Watch fake workers inside Herdr
+
+Use the sandbox above, with `dbot`, `hc`, and `herdr` on `PATH`. In all sandbox shells, unset `HERDR_CONFIG_PATH`, `HERDR_SOCKET`, and `HC_SOCKET` so you don't use the desktop session's sockets. Before starting the fake daemon, select the Herdr backend and start a private core:
+
+```sh
+unset HERDR_CONFIG_PATH HERDR_SOCKET HC_SOCKET
+export HOME="$root/home" HERDR_APP_HOME="$root/herdr-app"
+mkdir -p "$HOME" "$HERDR_APP_HOME/mods"
+printf '%s\n' 'backend="herdr"' > "$XDG_CONFIG_HOME/dbot/config.toml"
+hc server start
+```
+
+Start `dbot daemon --fake` as above and try examples 2 and 3. Then start `herdr server` in another sandbox shell and run:
+
+```sh
+dbot skill install
+dbot mission create 'Herdr board demonstration' --cwd "$root/demo"
+herdr workspace create --cwd "$root/demo" --label dbot-qa --focus
+herdr plugin action invoke dbot.watch.status
+```
+
+Captured from that pane with `herdr pane read <pane-id> --source visible --raw`:
+
+```text
+dbot watch  backend herdr  6 missions
+#5 [plan r0]  Herdr board demonstration
+   327680 planner        r0 running  dbot-t327680
+#4 [done r0]  1 tasks  fake:recall
+#3 [done r0]  1 tasks  Write hello.txt; remember the file name
+#2 [done r0]  1 tasks  Implement C
+#1 [done r0]  1 tasks  Implement B
+#0 [done r0]  1 tasks  Implement A
+```
+
+`j`/`k` select, Enter attaches to a Herdr worker, and `q` closes the board. In the sandbox, stop the fake daemon, then run `herdr server stop` and `hc server stop`.

@@ -80,7 +80,7 @@ fi
 
 if $service; then
     service_path=$bin:/usr/local/bin:/usr/bin:/bin
-    for agent in omp claude codex; do
+    for agent in omp claude codex hc; do
         if location=$(command -v "$agent") && [[ $location == /* ]]; then
             dir=${location%/*}
             if [[ :$service_path: != *":$dir:"* ]]; then service_path+=:$dir; fi

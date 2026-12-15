@@ -108,7 +108,7 @@ impl Dbot {
             .child(div().flex().justify_between().child(div().text_lg().child("엔진 설정"))
                 .child(button("close-engine", "닫기").on_click(cx.listener(|v, _, window, cx| { v.engine_panel = false; v.schedule_usage(window, cx); cx.notify(); }))))
             .child(div().text_color(rgb(MUTED)).child(format!("{} · {}", if self.connected {"연결됨"} else {"연결 끊김"},match self.backend {
-                Some(BackendKind::Pty) => "PTY", Some(BackendKind::Orca) => "Orca", None => "대기",
+                Some(BackendKind::Pty) => "PTY", Some(BackendKind::Orca) => "Orca", Some(BackendKind::Herdr) => "Herdr", None => "대기",
             })))
             .when(!self.connected, |p| p.child(button("start-engine", "엔진 시작").on_click(cx.listener(|v, _, _, cx| {
                 let socket = v.socket.clone();
