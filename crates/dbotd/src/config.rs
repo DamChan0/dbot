@@ -70,6 +70,8 @@ impl Routing {
 pub struct Config {
     pub backend: BackendChoice,
     pub max_workers: u8,
+    /// Cap on running workers across all missions (`max_workers` still limits one mission).
+    pub max_total_workers: u8,
     pub max_rounds: u8,
     /// Finished missions kept in the active list; the oldest beyond this go to history.
     pub keep_finished: usize,
@@ -111,6 +113,7 @@ impl Default for Config {
         Config {
             backend: BackendChoice::Pty,
             max_workers: 4,
+            max_total_workers: 8,
             max_rounds: 3,
             keep_finished: 5,
             history_limit: 30,
