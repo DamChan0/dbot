@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use gpui::{
-    App, Context, FontWeight, HighlightStyle, RenderImage, SharedString, StyledText, img,
+    Context, FontWeight, HighlightStyle, ObjectFit, RenderImage, SharedString, StyledText, canvas,
     prelude::*, px, rgb,
 };
 
@@ -85,22 +85,41 @@ pub fn file_link(
         let key = gpui::SharedString::from(format!("thumbnail:{}", attachment.raw.display()));
         let source = attachment.clone();
         p.child(
-            img(move |window: &mut gpui::Window, cx: &mut App| {
-                let state = window.use_keyed_state(key.clone(), cx, |_, cx| {
-                    let source = source.clone();
-                    let decode = cx.background_spawn(async move { thumbnail(source) });
-                    cx.spawn(async move |state, cx| {
-                        let image = decode.await;
-                        let _ = state.update(cx, |value, cx| {
-                            *value = image;
-                            cx.notify();
-                        });
-                    })
-                    .detach();
-                    None
-                });
-                state.read(cx).clone().map(Ok)
-            })
+            canvas(
+                move |bounds, window, cx| {
+                    // Offscreen chat history must not start decodes or take atlas space.
+                    if !window.content_mask().bounds.intersects(&bounds) {
+                        return None;
+                    }
+                    window
+                        .use_keyed_state(key, cx, |_, cx| {
+                            cx.on_release(|image: &mut Option<Arc<RenderImage>>, cx| {
+                                if let Some(image) = image.take() {
+                                    cx.defer(|cx| cx.drop_image(image, None));
+                                }
+                            })
+                            .detach();
+                            let decode = cx.background_spawn(async move { thumbnail(source) });
+                            cx.spawn(async move |state, cx| {
+                                let image = decode.await;
+                                let _ = state.update(cx, |value, cx| {
+                                    *value = image;
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                            None
+                        })
+                        .read(cx)
+                        .clone()
+                },
+                |bounds, image, window, _| {
+                    if let Some(image) = image {
+                        let bounds = ObjectFit::Contain.get_bounds(bounds, image.size(0));
+                        let _ = window.paint_image(bounds, Default::default(), image, 0, false);
+                    }
+                },
+            )
             .w(px(96.))
             .h(px(64.)),
         )

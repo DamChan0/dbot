@@ -23,3 +23,13 @@ toml = "1"
 clap = { version = "4", features = ["derive"] }
 tempfile = "3"
 libc = "0.2"
+
+# Favor a smaller resident desktop binary without changing the CLI or daemon.
+[profile.release.package.dbot-gpui]
+opt-level = "s"
+
+[profile.release.package.gpui]
+opt-level = "s"
+
+[profile.release.package.gpui-component]
+opt-level = "s"

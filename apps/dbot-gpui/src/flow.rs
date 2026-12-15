@@ -642,7 +642,7 @@ impl Dbot {
                     .text_color(rgb(MUTED))
                     .child(format!("워커 그래프 · 라운드 {}", m.round)),
             )
-            .child(crate::graph::render(m, cx))
+            .child(crate::graph::render(m, &self.graph_views, cx))
     }
 }
 

@@ -1,5 +1,9 @@
-use dbot_core::{Phase, Role, TaskStatus};
-use gpui::{Context, IntoElement, PathBuilder, canvas, div, point, prelude::*, px, rgb};
+use std::{cell::RefCell, collections::HashMap};
+
+use dbot_core::{MissionId, Phase, Role, TaskStatus};
+use gpui::{
+    Context, IntoElement, PathBuilder, ScrollHandle, canvas, div, point, prelude::*, px, rgb,
+};
 
 use crate::{
     ACCENT, BORDER, Dbot, MUTED, button,
@@ -34,7 +38,23 @@ fn color(status: TaskStatus) -> u32 {
 
 type Column<'a> = ((u8, Phase), Vec<&'a TaskView>);
 
-pub fn render(m: &MissionView, cx: &mut Context<Dbot>) -> impl IntoElement {
+#[derive(Default)]
+pub struct Viewports(RefCell<HashMap<MissionId, (usize, ScrollHandle)>>);
+
+impl Viewports {
+    fn track(&self, mission: MissionId, columns: usize) -> ScrollHandle {
+        let mut entries = self.0.borrow_mut();
+        let (shown, scroll) = entries.entry(mission).or_default();
+        if columns > *shown {
+            // GPUI clamps this to the available width during prepaint.
+            scroll.set_offset(point(-px(columns as f32 * COLUMN), scroll.offset().y));
+        }
+        *shown = columns;
+        scroll.clone()
+    }
+}
+
+pub fn render(m: &MissionView, views: &Viewports, cx: &mut Context<Dbot>) -> impl IntoElement {
     let mut columns: Vec<Column<'_>> = Vec::new();
     for task in &m.tasks {
         let key = (task.round, phase(task));
@@ -102,6 +122,7 @@ pub fn render(m: &MissionView, cx: &mut Context<Dbot>) -> impl IntoElement {
         .min_h(px(122.))
         .max_h(px(360.))
         .overflow_scroll()
+        .track_scroll(&views.track(m.id, columns.len()))
         .child(
             div()
                 .relative()
@@ -207,4 +228,26 @@ pub fn render(m: &MissionView, cx: &mut Context<Dbot>) -> impl IntoElement {
                     },
                 )),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_columns_follow_without_losing_manual_scroll_on_refresh_or_switch() {
+        let views = Viewports::default();
+        let first = MissionId(0);
+        let second = MissionId(1);
+        let graph = views.track(first, 2);
+        let manual = point(px(-42.), px(-5.));
+        graph.set_offset(manual);
+
+        views.track(second, 3);
+        assert_eq!(views.track(first, 2).offset(), manual);
+        assert_eq!(
+            views.track(first, 3).offset(),
+            point(px(-3. * COLUMN), manual.y)
+        );
+    }
 }
