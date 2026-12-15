@@ -143,8 +143,7 @@ fn write_attachment(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, Str
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let file = format!("{ticks}-{name}");
-    create_in(&held, dir, &file, bytes)?;
-    Ok(dir.join(file))
+    create_in(&held, dir, &file, bytes)
 }
 
 /// Opens `dir` (creating it) and proves the handle is the directory itself, not the target of
@@ -168,26 +167,32 @@ fn open_real_dir(dir: &Path) -> Result<std::fs::File, String> {
     Ok(held)
 }
 
-/// Creates `file` inside the directory `held` refers to. Going through the handle (not the
-/// path `dir`) means replacing `dir` with a symlink after the check cannot move the write.
-fn create_in(held: &std::fs::File, dir: &Path, file: &str, bytes: &[u8]) -> Result<(), String> {
+/// Creates `file` inside the directory `held` refers to and returns where it really landed.
+/// Going through the handle (not the path `dir`) means replacing `dir` with a symlink after the
+/// check cannot move the write, and the returned path follows the handle too, so a rename of
+/// `dir` after the write cannot point the UI or the lead at a different file.
+fn create_in(held: &std::fs::File, dir: &Path, file: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let err = |e: std::io::Error| format!("{}: {e}", dir.join(file).display());
     #[cfg(target_os = "linux")]
-    let path = {
+    let handle = {
         use std::os::fd::AsRawFd;
-        PathBuf::from(format!("/proc/self/fd/{}/{file}", held.as_raw_fd()))
+        PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()))
     };
     // ponytail: no /proc elsewhere, so the path is used and the check-to-create window stays;
     // openat(2) through libc closes it if the app ever ships off Linux.
     #[cfg(not(target_os = "linux"))]
-    let path = {
+    let handle = {
         let _ = held;
-        dir.join(file)
+        dir.to_path_buf()
     };
     // `create_new`: never overwrite an attachment an earlier message points at, and never
     // follow a symlink in the last component.
-    std::fs::File::create_new(&path)
+    std::fs::File::create_new(handle.join(file))
         .and_then(|mut f| f.write_all(bytes))
-        .map_err(|e| format!("{}: {e}", dir.join(file).display()))
+        .map_err(err)?;
+    #[cfg(target_os = "linux")]
+    let dir = std::fs::read_link(&handle).map_err(err)?;
+    Ok(dir.join(file))
 }
 
 /// Writes pasted data to the runtime paste directory. `name` is an IPC header.
@@ -445,8 +450,9 @@ mod tests {
         let held = open_real_dir(&real).unwrap();
         std::fs::rename(&real, &moved).unwrap();
         std::os::unix::fs::symlink(&bait, &real).unwrap();
-        create_in(&held, &real, "raced.png", b"x").unwrap();
+        let landed = create_in(&held, &real, "raced.png", b"x").unwrap();
         assert!(moved.join("raced.png").is_file());
+        assert_eq!(landed, moved.join("raced.png"), "the returned path is where it landed");
         assert_eq!(std::fs::read_dir(&bait).unwrap().count(), 0);
         for p in [&moved, &bait] {
             std::fs::remove_dir_all(p).unwrap();

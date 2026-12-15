@@ -1,0 +1,26 @@
+id = "dbot.watch"
+name = "dbot"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+description = "Live board of dbot missions and their workers (dbot watch)"
+platforms = ["linux", "macos"]
+
+[[panes]]
+id = "board"
+title = "dbot missions"
+placement = "tab"
+command = ["dbot", "watch"]
+
+[[panes]]
+id = "popup"
+title = "dbot missions"
+placement = "popup"
+width = "80%"
+height = "80%"
+command = ["dbot", "watch"]
+
+[[actions]]
+id = "status"
+title = "dbot: mission board"
+contexts = ["workspace"]
+command = ["sh", "-c", "exec \"$HERDR_BIN_PATH\" plugin pane open --plugin dbot.watch --entrypoint board --focus"]

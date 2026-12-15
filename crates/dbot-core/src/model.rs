@@ -101,6 +101,7 @@ pub enum ResultStatus {
 pub enum BackendKind {
     Pty,
     Orca,
+    Herdr,
 }
 
 /// One unit of implementation work proposed by the planner.

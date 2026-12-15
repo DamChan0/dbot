@@ -404,10 +404,36 @@ fn retry_reruns_blocked_phase() {
     h.finish(qa[1].0, ok());
     let stalled = h.m.tasks.last().unwrap().id;
     assert_eq!(h.m.phase, Phase::Impl);
-    h.m.apply_event(&Event::TaskStalled { task: stalled });
+    h.m.apply_event(&Event::TaskStalled {
+        task: stalled,
+        reason: None,
+    });
     let again = h.apply(Input::Retry(stalled));
     assert_eq!(again.iter().map(|s| s.2).collect::<Vec<_>>(), [Some(0)]);
     assert_eq!(h.m.task(stalled).unwrap().status, TaskStatus::Retried);
+}
+
+#[test]
+fn crash_retries_once_then_blocks() {
+    let mut h = Harness::new(policy(false));
+    let impls = h.run_to_impl(two_slices());
+    let gone = || "worker exited without result.json".into();
+    let again = h.apply(Input::Crashed(impls[0].0, gone()));
+    assert_eq!(again.iter().map(|s| s.2).collect::<Vec<_>>(), [Some(0)]);
+    assert_eq!(h.m.phase, Phase::Impl, "the other slice keeps running");
+    let first = h.m.task(impls[0].0).unwrap();
+    assert_eq!(first.status, TaskStatus::Retried);
+    assert!(first.reason.is_some());
+    // The retry crashing too blocks it, with the reason as its result.
+    assert!(h.apply(Input::Crashed(again[0].0, gone())).is_empty());
+    let second = h.m.task(again[0].0).unwrap();
+    assert_eq!(second.status, TaskStatus::Blocked);
+    assert_eq!(&*second.result.as_ref().unwrap().summary, &*gone());
+    assert_eq!(h.m.phase, Phase::Blocked);
+    // A manual retry starts a new line: its crash is retried once again.
+    let manual = h.apply(Input::Retry(again[0].0));
+    let auto = h.apply(Input::Crashed(manual[0].0, gone()));
+    assert_eq!(auto.len(), 1);
 }
 
 #[test]

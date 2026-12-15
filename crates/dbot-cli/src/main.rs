@@ -1,5 +1,7 @@
 //! `dbot`: thin synchronous client for dbotd (plus `dbot daemon` to run it).
 
+mod watch;
+
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -58,10 +60,18 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
-    /// Deliver a message and optional files to a running worker's inbox.
+    /// Message a running worker's inbox (TARGET = task id), the lead (TARGET = lead), or
+    /// every running task of a mission (--broadcast MISSION, TEXT only). Inside a worker
+    /// ($DBOT_TASK) the message says which task sent it.
     Send {
-        task: u32,
-        text: String,
+        /// TARGET TEXT, or TEXT with --broadcast.
+        #[arg(num_args = 1..=2, required = true, value_name = "TARGET TEXT")]
+        args: Vec<String>,
+        #[arg(long, value_name = "MISSION")]
+        broadcast: Option<u16>,
+        /// The lead's workspace (w0); default: $DBOT_WORKSPACE, else the sender's.
+        #[arg(long)]
+        workspace: Option<String>,
         #[arg(long = "file", value_name = "PATH")]
         files: Vec<String>,
     },
@@ -69,6 +79,16 @@ enum Cmd {
     Cancel { mission: u16 },
     /// Print the recent output of a PTY session.
     Tail { session: u32 },
+    /// Live board of missions and tasks (approve, retry, cancel, attach); one snapshot
+    /// when not on a terminal.
+    Watch {
+        /// Only this mission (all its tasks, even when done).
+        #[arg(long)]
+        mission: Option<u16>,
+        /// Seconds between refreshes; daemon events refresh at once.
+        #[arg(long, default_value_t = 2)]
+        interval: u64,
+    },
     /// Manage workspaces (a folder, its notes and its lead).
     Ws {
         #[command(subcommand)]
@@ -180,6 +200,9 @@ fn main() -> ExitCode {
             json!({"op": "create", "title": title, "cwd": cwd, "workspace": workspace})
         }
         Cmd::Ws { cmd } => return ws(&paths, cmd),
+        Cmd::Watch { mission, interval } => {
+            return watch::run(&paths, mission, Duration::from_secs(interval.max(1)));
+        }
         Cmd::Chat {
             workspace,
             text,
@@ -201,7 +224,7 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Ok(v) => {
-                    print_status(&v);
+                    print_status(&v, &paths);
                     ExitCode::SUCCESS
                 }
                 Err(e) => fail(e),
@@ -215,8 +238,31 @@ fn main() -> ExitCode {
         Cmd::Answer { task, text, force } => {
             json!({"op": "answer", "task": task, "text": text, "force": force})
         }
-        Cmd::Send { task, text, files } => {
-            json!({"op": "send", "task": task, "text": text, "files": files})
+        Cmd::Send {
+            mut args,
+            broadcast,
+            workspace,
+            files,
+        } => {
+            let from = std::env::var("DBOT_TASK")
+                .ok()
+                .and_then(|t| t.parse::<u32>().ok());
+            let text = args.pop().unwrap_or_default();
+            let mut req = json!({"op": "send", "from": from, "text": text, "files": files});
+            match (args.pop(), broadcast) {
+                (None, Some(m)) => req["broadcast"] = json!(m),
+                (Some(t), None) if t == "lead" => {
+                    req["lead"] = json!(true);
+                    let ws = workspace.or_else(|| std::env::var("DBOT_WORKSPACE").ok());
+                    req["workspace"] = json!(ws);
+                }
+                (Some(t), None) => match t.parse::<u32>() {
+                    Ok(t) => req["task"] = json!(t),
+                    Err(_) => return fail(format_args!("bad target {t:?}: a task id or lead")),
+                },
+                _ => return fail("give TARGET TEXT, or TEXT with --broadcast MISSION"),
+            }
+            req
         }
         Cmd::Cancel { mission } => json!({"op": "cancel", "mission": mission}),
         Cmd::Tail { session } => {
@@ -456,7 +502,7 @@ fn print_workspaces(v: &Value) {
     }
 }
 
-fn print_status(v: &Value) {
+fn print_status(v: &Value, paths: &Paths) {
     let empty = Vec::new();
     let missions = v["missions"].as_array().unwrap_or(&empty);
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
@@ -501,10 +547,11 @@ fn print_status(v: &Value) {
                 .as_u64()
                 .map(|x| format!(" #{x}"))
                 .unwrap_or_default();
-            let session = t["session"]
-                .as_u64()
-                .map(|x| format!(" session {x}"))
-                .unwrap_or_default();
+            let place = match (t["terminal"].as_str(), t["session"].as_u64()) {
+                (Some(term), _) => format!(" terminal {term}"),
+                (None, Some(x)) => format!(" session {x}"),
+                (None, None) => String::new(),
+            };
             println!(
                 "   task {} {}{} r{}: {}{}  {}",
                 t["id"],
@@ -512,12 +559,41 @@ fn print_status(v: &Value) {
                 slice,
                 t["round"],
                 s(&t["status"]),
-                session,
-                s(&t["result"]["summary"]),
+                place,
+                t["result"]["summary"]
+                    .as_str()
+                    .or(t["reason"].as_str())
+                    .unwrap_or(""),
             );
             if let Some(q) = t["ask"].as_str() {
                 println!("      asks: {q}  (dbot answer {} \"...\")", t["id"]);
             }
+            let status = s(&t["status"]);
+            if ["stalled", "blocked", "failed", "retried"].contains(&status.as_str())
+                && let (Some(mi), Some(ti)) = (m["id"].as_u64(), t["id"].as_u64())
+            {
+                if t["result"].is_object()
+                    && let Some(r) = t["reason"].as_str()
+                {
+                    println!("      reason: {r}");
+                }
+                for l in tail_lines(paths, mi, ti, 3) {
+                    println!("      | {l}");
+                }
+            }
         }
     }
+}
+
+/// The last `n` lines of the `tail.txt` the engine saved for a troubled task.
+fn tail_lines(paths: &Paths, mission: u64, task: u64, n: usize) -> Vec<String> {
+    let path = paths
+        .missions()
+        .join(format!("{mission}/tasks/{task}/tail.txt"));
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..]
+        .iter()
+        .map(|l| l.to_string())
+        .collect()
 }

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 
 use dbot_core::Role;
 use dbot_core::mission::Policy;
@@ -13,10 +14,11 @@ pub const FAKE_LEAD: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BackendChoice {
-    /// Orca if its runtime is reachable, else PTY.
+    /// herdr-core if its server answers, else Orca if its runtime is reachable, else PTY.
     Auto,
     Pty,
     Orca,
+    Herdr,
 }
 
 /// What happens to a task that runs longer than `task_timeout_min`.
@@ -45,8 +47,16 @@ pub struct Config {
     pub backend: BackendChoice,
     pub max_workers: u8,
     pub max_rounds: u8,
+    /// Absolute cap on a task's run time (see `timeout_action`).
     pub task_timeout_min: u32,
     pub timeout_action: TimeoutAction,
+    /// A running worker silent this long gets one nudge; silent as long again, it is
+    /// stalled (`timeout_action` applies). 0 turns idle detection off.
+    pub idle_nudge_min: u32,
+    /// Length of the configured minutes; not in the file (tests shorten it). Liveness is
+    /// swept every quarter of it, and a dead worker's result.json gets a sixth to arrive.
+    #[serde(skip)]
+    pub minute: Duration,
     pub plan_approval: bool,
     pub impl_agent: Box<str>,
     pub review_agent: Box<str>,
@@ -72,6 +82,8 @@ impl Default for Config {
             max_rounds: 3,
             task_timeout_min: 45,
             timeout_action: TimeoutAction::Mark,
+            idle_nudge_min: 10,
+            minute: Duration::from_secs(60),
             plan_approval: true,
             impl_agent: "omp".into(),
             review_agent: "codex".into(),
@@ -242,6 +254,7 @@ mod tests {
         assert!(c.agent_cmd("codex", Role::Impl).is_some());
         assert_eq!(c.agent_for(Role::QaReview), "codex");
         assert_eq!(c.timeout_action, TimeoutAction::Mark);
+        assert_eq!((c.idle_nudge_min, c.minute), (10, Duration::from_secs(60)));
     }
 
     #[test]
@@ -274,7 +287,7 @@ mod tests {
         assert!(load(&p).is_ok(), "missing file = defaults");
         for (bad, needle) in [
             ("max_workers = 300\n", "line 1"),
-            ("backend = \"herdr\"\n", "line 1"),
+            ("backend = \"tmux\"\n", "line 1"),
             ("max_workers =\n", "line 1"),
             ("plan_approval = true\nmax_worker = 1\n", "line 2"),
             ("[agents.x]\ncmdd = [\"x\"]\n", "line 2"),

@@ -27,6 +27,8 @@ pub enum Input {
     Cancel,
     /// Run a failed, blocked or stuck task again (see `Mission::check_retry`).
     Retry(TaskId),
+    /// The worker is gone without a result: retried once with `reason`, then blocked.
+    Crashed(TaskId, Box<str>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -56,9 +58,14 @@ pub struct TaskInfo {
     pub ask: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<WorkerResult>,
-    /// Backend terminal handle (Orca), restored into the backend after a restart.
+    /// Why the engine stalled or retried this attempt (idle, over time, worker crash).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Box<str>>,
+    /// Backend terminal handle (Orca, herdr), restored into the backend after a restart.
     #[serde(skip)]
     pub handle: Option<Box<str>>,
+    /// herdr-core terminal name (`hc attach <it>`); null on other backends.
+    pub terminal: Option<Box<str>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -158,7 +165,8 @@ impl Mission {
                 }
             }
             Input::TaskFinished(task, result) => self.finish(task, result, out),
-            Input::Retry(task) => self.retry(task, out),
+            Input::Retry(task) => self.retry(task, None, out),
+            Input::Crashed(task, reason) => self.crashed(task, reason, out),
         }
     }
 
@@ -189,7 +197,7 @@ impl Mission {
 
     /// In a running phase only `task` runs again. A blocked mission re-enters the task's
     /// phase and reruns every unsuccessful latest attempt of it, so the phase can finish.
-    fn retry(&mut self, task: TaskId, out: &mut Vec<Effect>) {
+    fn retry(&mut self, task: TaskId, reason: Option<Box<str>>, out: &mut Vec<Effect>) {
         if self.check_retry(task).is_err() {
             return;
         }
@@ -210,7 +218,8 @@ impl Mission {
             .map(|t| (t.id, t.role, t.slice))
             .collect();
         for &(t, ..) in &again {
-            self.emit(Event::TaskRetried { task: t }, out);
+            let reason = if t == task { reason.clone() } else { None };
+            self.emit(Event::TaskRetried { task: t, reason }, out);
         }
         if blocked {
             self.enter(phase, r, out);
@@ -221,6 +230,28 @@ impl Mission {
             for (_, role, slice) in again {
                 self.queue(role, slice, None, out);
             }
+        }
+    }
+
+    /// First crash of an attempt line: a fresh attempt. A crash of that retry (its
+    /// predecessor was crash-retried), or one that cannot be retried, blocks the task.
+    fn crashed(&mut self, task: TaskId, reason: Box<str>, out: &mut Vec<Effect>) {
+        let Some(t) = self.task(task).filter(|t| !t.status.is_finished()) else {
+            return;
+        };
+        let again = self.tasks[..task.index()]
+            .iter()
+            .rev()
+            .find(|x| x.role == t.role && x.slice == t.slice && x.round == t.round)
+            .is_some_and(|x| x.status == TaskStatus::Retried && x.reason.is_some());
+        if again || self.check_retry(task).is_err() {
+            let result = WorkerResult {
+                status: ResultStatus::Blocked,
+                ..WorkerResult::failed(reason)
+            };
+            self.finish(task, result, out);
+        } else {
+            self.retry(task, Some(reason), out);
         }
     }
 
@@ -407,7 +438,9 @@ impl Mission {
                     backend: None,
                     ask: None,
                     result: None,
+                    reason: None,
                     handle: None,
+                    terminal: None,
                 });
                 if let (Role::Impl, Some(s)) = (role, slice)
                     && let Some(st) = self.slice_started.get_mut(*s as usize)
@@ -428,6 +461,7 @@ impl Mission {
                 t.session = Some(*session);
                 t.backend = Some(*backend);
                 t.handle = handle.clone();
+                t.terminal = handle.clone().filter(|_| *backend == BackendKind::Herdr);
                 if let (Role::Impl, Some(s)) = (t.role, t.slice)
                     && let Some(x) = self.slice_session.get_mut(s as usize)
                 {
@@ -475,11 +509,12 @@ impl Mission {
                     _ => {}
                 }
             }
-            Event::TaskStalled { task } => {
+            Event::TaskStalled { task, reason } => {
                 if let Some(t) = self.task_mut(*task)
                     && !t.status.is_finished()
                 {
                     t.status = TaskStatus::Stalled;
+                    t.reason.clone_from(reason);
                 }
             }
             Event::AskRaised { task, question } => {
@@ -494,12 +529,13 @@ impl Mission {
             }
             Event::Approved { .. } => {}
             Event::PlanRejected { reason, .. } => self.rejection = Some(reason.clone()),
-            Event::TaskRetried { task } => {
+            Event::TaskRetried { task, reason } => {
                 let Some(t) = self.task_mut(*task) else {
                     return;
                 };
                 t.status = TaskStatus::Retried;
                 t.ask = None;
+                t.reason.clone_from(reason);
                 if let (Role::Impl, Some(s)) = (t.role, t.slice) {
                     let s = s as usize;
                     if s < self.slices.len() {

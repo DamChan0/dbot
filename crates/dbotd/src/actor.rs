@@ -78,7 +78,9 @@ pub async fn run(cfg: Config, paths: Paths) -> io::Result<()> {
         actor.missions.len()
     );
     actor.recover().await;
-    let mut tick = tokio::time::interval(Duration::from_secs(60));
+    // Liveness and time limits; a zero `minute` would make the interval panic.
+    let every = (actor.cfg.minute / 4).max(Duration::from_millis(10));
+    let mut tick = tokio::time::interval(every);
     loop {
         tokio::select! {
             r = listener.accept() => {
@@ -92,7 +94,7 @@ pub async fn run(cfg: Config, paths: Paths) -> io::Result<()> {
             Some(d) = lead_rx.recv() => actor.lead_done(d),
             Some(r) = usage_rx.recv() => actor.usage_done(r),
             Some(r) = models_rx.recv() => actor.models_done(r),
-            _ = tick.tick() => actor.check_timeouts().await,
+            _ = tick.tick() => actor.sweep().await,
             _ = term.recv() => break,
             _ = int.recv() => break,
         }
@@ -154,6 +156,25 @@ struct Envelope<'a> {
     ui_change: Option<bool>,
 }
 
+/// A started task the liveness sweep watches until its result arrives.
+struct Run {
+    task: TaskId,
+    session: SessionId,
+    started: Instant,
+    /// When this attempt's one nudge was typed.
+    nudged: Option<Instant>,
+    /// TaskStalled was emitted for this attempt (idle or over the time limit).
+    stalled: bool,
+    /// When the worker was first seen gone, and how it ended.
+    dead: Option<(Instant, Box<str>)>,
+}
+
+enum Todo {
+    Nudge(SessionId),
+    Stall(String),
+    Crash(Box<str>),
+}
+
 struct Turn {
     pid: u32,
     /// `chat_stop` killed it: the exit is not a failure.
@@ -205,11 +226,9 @@ struct Actor {
     store: Store,
     backend: Backend,
     backend_tx: mpsc::Sender<BackendMsg>,
-    /// Latest task per `SessionId`.
-    session_task: Vec<Option<TaskId>>,
     next_session: u32,
-    /// Started tasks still waiting for a result, for the timeout check.
-    running: Vec<(TaskId, Instant)>,
+    /// Started tasks still waiting for a result, for the liveness sweep.
+    running: Vec<Run>,
     subs: Vec<mpsc::Sender<Rc<str>>>,
     /// Last activity broadcast per `SessionId`.
     activity: Vec<Option<Instant>>,
@@ -223,7 +242,7 @@ struct Actor {
     workspaces: Vec<WsState>,
     next_ws: u32,
     lead_tx: mpsc::Sender<Done>,
-    /// `$PATH` for lead turns when a `dbot` binary sits next to this one.
+    /// `$PATH` for lead turns and workers when a `dbot` binary sits next to this one.
     lead_path: Option<OsString>,
     usage_tx: mpsc::Sender<Result<Vec<usage::Item>, String>>,
     /// Requests waiting for the one usage fetch in flight.
@@ -288,7 +307,6 @@ impl Actor {
             policy,
             missions,
             backend_tx,
-            session_task: Vec::new(),
             next_session,
             running: Vec::new(),
             subs: Vec::new(),
@@ -410,8 +428,8 @@ impl Actor {
                 match eff {
                     Effect::Emit(ev) => {
                         match &ev {
-                            Event::TaskFinished { task, .. } | Event::TaskRetried { task } => {
-                                self.running.retain(|(t, _)| t != task);
+                            Event::TaskFinished { task, .. } | Event::TaskRetried { task, .. } => {
+                                self.running.retain(|r| r.task != *task);
                                 self.rewrites.retain(|(t, _)| t != task);
                                 // Only impl sessions are ever resumed.
                                 if let Some(t) = self.missions[i].task(*task)
@@ -428,6 +446,21 @@ impl Actor {
                             } => ended = true,
                             _ => {}
                         }
+                        let trouble = match &ev {
+                            Event::TaskFinished { task, result }
+                                if result.status != ResultStatus::Done =>
+                            {
+                                Some(*task)
+                            }
+                            Event::TaskRetried {
+                                task,
+                                reason: Some(_),
+                            } => Some(*task),
+                            _ => None,
+                        };
+                        if let Some(t) = trouble {
+                            self.save_tail(t).await;
+                        }
                         self.record(m, &ev);
                     }
                     Effect::Spawn {
@@ -442,7 +475,7 @@ impl Actor {
                 }
             }
             self.effects = out;
-            // Idle agents hold memory; Orca tabs stay for the user to read.
+            // Idle agents hold memory; Orca tabs and herdr terminals stay for the user to read.
             if self.backend.kind() == BackendKind::Pty {
                 for s in idle {
                     if let Err(e) = self.backend.stop(s).await {
@@ -458,12 +491,13 @@ impl Actor {
 
     /// The mission just ended. Done: free its sessions. Blocked: stop workers still
     /// running (their results would be ignored) and, on PTY, the idle ones; their output
-    /// stays for `tail`. Cancelled: stop everything. Orca tabs of finished work stay open.
+    /// stays for `tail`. Cancelled: stop everything (herdr: and remove its terminals).
+    /// Orca tabs and herdr terminals of finished work stay open.
     async fn reap(&mut self, m: MissionId) {
         let Some(i) = self.idx(m) else { return };
         let mi = &self.missions[i];
         let pty = self.backend.kind() == BackendKind::Pty;
-        let done = mi.phase == Phase::Done;
+        let (done, cancelled) = (mi.phase == Phase::Done, mi.cancelled);
         let mut open: SmallVec<[TaskId; 4]> = SmallVec::new();
         let mut sessions: SmallVec<[SessionId; 8]> = SmallVec::new();
         for t in &mi.tasks {
@@ -480,15 +514,18 @@ impl Actor {
         sessions.sort_unstable();
         sessions.dedup();
         for t in open {
+            self.save_tail(t).await;
             let r = blocked("stopped: the mission is blocked".into());
             self.emit(m, Event::TaskFinished { task: t, result: r });
         }
-        self.running.retain(|(t, _)| t.mission() != m);
+        self.running.retain(|r| r.task.mission() != m);
         self.rewrites.retain(|(t, _)| t.mission() != m);
         self.store.close(m);
         for s in sessions {
             let r = if done {
                 self.backend.release(s)
+            } else if cancelled {
+                self.backend.discard(s).await
             } else {
                 self.backend.stop(s).await
             };
@@ -576,7 +613,7 @@ impl Actor {
             None => {
                 let s = SessionId(self.next_session);
                 self.next_session += 1;
-                let env = [
+                let mut env = vec![
                     ("DBOT_MISSION", m.0.to_string()),
                     ("DBOT_TASK", task.0.to_string()),
                     ("DBOT_ROLE", role.as_str().to_string()),
@@ -587,6 +624,9 @@ impl Actor {
                     ),
                     ("DBOT_TASK_DIR", dir.display().to_string()),
                 ];
+                if let Some(p) = &self.lead_path {
+                    env.push(("PATH", p.to_string_lossy().into_owned()));
+                }
                 let mut title = format!("dbot m{m} {}", role.as_str());
                 if let Some(sl) = slice {
                     let _ = write!(title, " #{sl}");
@@ -622,12 +662,14 @@ impl Actor {
                 s
             }
         };
-        let si = session.0 as usize;
-        if self.session_task.len() <= si {
-            self.session_task.resize(si + 1, None);
-        }
-        self.session_task[si] = Some(task);
-        self.running.push((task, Instant::now()));
+        self.running.push(Run {
+            task,
+            session,
+            started: Instant::now(),
+            nudged: None,
+            stalled: false,
+            dead: None,
+        });
         let backend = self.backend.kind();
         let handle = self.backend.handle(session);
         self.emit(
@@ -703,53 +745,159 @@ impl Actor {
             }
             BackendMsg::Exited(s, how) => {
                 self.backend.exited(s);
-                let Some(t) = self.session_task.get(s.0 as usize).copied().flatten() else {
-                    return;
-                };
-                let m = t.mission();
-                let open = self.task(t).is_ok_and(|t| !t.status.is_finished());
-                let dir = self.paths.task_dir(m, t);
-                // A worker that renamed result.json before exiting is handled by the watcher.
-                if open && !dir.join("result.json").exists() {
-                    let mut msg = format!("worker {how} without writing result.json");
-                    if dir.join("result.bad.json").exists() {
-                        msg.push_str(" (its last one was invalid)");
-                    }
-                    self.finished(m, t, blocked(msg)).await;
+                // The sweep handles it after a grace period, so a result.json renamed just
+                // before the exit still wins.
+                if let Some(r) = self.running.iter_mut().find(|r| r.session == s) {
+                    let at = r.dead.as_ref().map_or_else(Instant::now, |d| d.0);
+                    r.dead = Some((at, how));
                 }
             }
         }
     }
 
-    /// Over the limit: marked stalled, or with `timeout_action = "kill"` stopped and blocked.
-    async fn check_timeouts(&mut self) {
-        let min = self.cfg.task_timeout_min;
-        let limit = Duration::from_secs(u64::from(min) * 60);
-        let mut over: SmallVec<[TaskId; 4]> = SmallVec::new();
-        self.running.retain(|&(t, at)| {
-            let late = at.elapsed() > limit;
-            if late {
-                over.push(t);
-            }
-            !late
-        });
-        for t in over {
-            let m = t.mission();
-            if self.cfg.timeout_action == TimeoutAction::Mark {
-                eprintln!("dbotd: task {t} stalled (> {min} min)");
-                self.emit(m, Event::TaskStalled { task: t });
+    /// Liveness of the running tasks. A dead worker without result.json is retried once,
+    /// then blocked; a silent one is nudged once, then stalled; one over
+    /// `task_timeout_min` is stalled. Stalled = `timeout_action`.
+    async fn sweep(&mut self) {
+        if self.running.is_empty() {
+            return;
+        }
+        let sessions: SmallVec<[SessionId; 8]> = self.running.iter().map(|r| r.session).collect();
+        let probes = self.backend.probe(&sessions).await;
+        let unit = self.cfg.minute;
+        let idle = unit * self.cfg.idle_nudge_min;
+        let limit = unit * self.cfg.task_timeout_min;
+        let now = Instant::now();
+        let mut todo: SmallVec<[(TaskId, Todo); 4]> = SmallVec::new();
+        let (missions, paths) = (&self.missions, &self.paths);
+        for (r, p) in self.running.iter_mut().zip(probes) {
+            let m = r.task.mission();
+            // The watcher has it, or is about to.
+            if paths.task_dir(m, r.task).join("result.json").exists() {
                 continue;
             }
-            eprintln!("dbotd: task {t} timed out (> {min} min), stopping it");
-            let session = self.task(t).ok().and_then(|x| x.session);
-            // Finished first, so the worker's exit is not reported as a crash.
-            let r = blocked(format!("timed out after {min} min; stopped"));
-            self.finished(m, t, r).await;
-            if let Some(s) = session
-                && let Err(e) = self.backend.stop(s).await
-            {
-                self.warn(format!("stopping session {s}: {e}"));
+            if p.alive == Some(false) && r.dead.is_none() {
+                r.dead = Some((now, "its session is gone".into()));
             }
+            if let Some((at, how)) = &r.dead {
+                if now.duration_since(*at) >= unit / 6 {
+                    todo.push((r.task, Todo::Crash(how.clone())));
+                }
+                continue;
+            }
+            if r.stalled {
+                continue;
+            }
+            // A worker waiting for an answer is silent on purpose.
+            let asking = missions
+                .binary_search_by_key(&m, |x| x.id)
+                .ok()
+                .and_then(|i| missions[i].task(r.task))
+                .is_some_and(|t| t.ask.is_some());
+            if let Some(out) = p.last_output
+                && !idle.is_zero()
+                && !asking
+            {
+                let out = out.max(r.started);
+                if now.saturating_duration_since(out.max(r.nudged.unwrap_or(out))) >= idle {
+                    if r.nudged.is_none() {
+                        r.nudged = Some(now);
+                        todo.push((r.task, Todo::Nudge(r.session)));
+                    } else {
+                        r.stalled = true;
+                        let mins = now.saturating_duration_since(out).as_millis()
+                            / unit.as_millis().max(1);
+                        todo.push((r.task, Todo::Stall(format!("idle {mins}m"))));
+                    }
+                    continue;
+                }
+            }
+            if now.duration_since(r.started) > limit {
+                r.stalled = true;
+                let min = self.cfg.task_timeout_min;
+                todo.push((r.task, Todo::Stall(format!("running over {min} min"))));
+            }
+        }
+        for (t, d) in todo {
+            match d {
+                Todo::Nudge(s) => self.nudge(t, s).await,
+                Todo::Stall(reason) => self.stall(t, reason).await,
+                Todo::Crash(how) => self.crashed(t, how).await,
+            }
+        }
+    }
+
+    async fn nudge(&mut self, t: TaskId, s: SessionId) {
+        let result = self.paths.task_dir(t.mission(), t).join("result.json");
+        let note = format!(
+            "dbot: {} is not written yet. Finish and write it, or write it with \"status\": \"blocked\" and the reason. / result.json이 아직 없어요: 마무리해서 쓰거나, 막혔다면 status blocked와 이유를 써 주세요.",
+            result.display()
+        );
+        match self.backend.send(s, &note).await {
+            Ok(()) => eprintln!("dbotd: task {t} is idle, nudged it"),
+            Err(e) => eprintln!("dbotd: task {t} is idle, nudge failed: {e}"),
+        }
+    }
+
+    /// `timeout_action = "mark"`: shown as stalled, a late result is still accepted.
+    /// `"kill"`: stopped and blocked.
+    async fn stall(&mut self, t: TaskId, reason: String) {
+        let m = t.mission();
+        if self.cfg.timeout_action == TimeoutAction::Mark {
+            eprintln!("dbotd: task {t} stalled ({reason})");
+            self.save_tail(t).await;
+            let reason = Some(reason.into());
+            self.emit(m, Event::TaskStalled { task: t, reason });
+            return;
+        }
+        eprintln!("dbotd: task {t} stalled ({reason}), stopping it");
+        let session = self.task(t).ok().and_then(|x| x.session);
+        // Finished first, so the worker's exit is not taken for a crash.
+        self.finished(m, t, blocked(format!("{reason}; stopped")))
+            .await;
+        if let Some(s) = session
+            && let Err(e) = self.backend.stop(s).await
+        {
+            self.warn(format!("stopping session {s}: {e}"));
+        }
+    }
+
+    /// The worker is gone without a result: one fresh attempt, then the task is blocked.
+    async fn crashed(&mut self, t: TaskId, how: Box<str>) {
+        let Ok(task) = self.task(t) else { return };
+        if task.status.is_finished() {
+            return;
+        }
+        let session = task.session;
+        let m = t.mission();
+        let mut reason = format!("worker exited without result.json ({how})");
+        if self.paths.task_dir(m, t).join("result.bad.json").exists() {
+            reason.push_str("; its last one was invalid");
+        }
+        eprintln!("dbotd: task {t}: {reason}");
+        // Children left in a dead PTY worker's group go too; an Orca tab stays to read.
+        if self.backend.kind() == BackendKind::Pty
+            && let Some(s) = session
+            && let Err(e) = self.backend.stop(s).await
+        {
+            self.warn(format!("stopping session {s}: {e}"));
+        }
+        self.inputs.push_back((m, Input::Crashed(t, reason.into())));
+        self.pump().await;
+    }
+
+    /// Saves the task's recent output to `<task>/tail.txt` (`dbot status` shows its end).
+    async fn save_tail(&mut self, t: TaskId) {
+        let Some(s) = self.task(t).ok().and_then(|x| x.session) else {
+            return;
+        };
+        let text = match self.backend.recent(s).await {
+            Ok(x) if !x.is_empty() => x,
+            _ => return,
+        };
+        let path = self.paths.task_dir(t.mission(), t).join("tail.txt");
+        if let Err(e) = fs::write(&path, text) {
+            eprintln!("dbotd: {}: {e}", path.display());
         }
     }
 
@@ -951,11 +1099,72 @@ impl Actor {
                 self.emit(task.mission(), Event::Answered { task });
                 Ok(ok())
             }
-            Req::Send { task, text, files } => self.send_inbox(task, &text, &files).await,
+            Req::Send {
+                task,
+                lead,
+                workspace,
+                broadcast,
+                from,
+                text,
+                files,
+            } => {
+                // Who the recipient is told the message is from, and that sender's workspace.
+                let (label, from_ws) = match from {
+                    Some(f) => {
+                        let role = self.task(f)?.role.as_str();
+                        let ws = self.mission(f.mission())?.workspace;
+                        (format!("task {f} {role}"), ws)
+                    }
+                    None => ("user".to_owned(), None),
+                };
+                match (task, lead, broadcast) {
+                    (Some(t), false, None) => self.send_inbox(t, &label, &text, &files).await,
+                    (None, true, None) => {
+                        let ws = workspace.or(from_ws).ok_or(
+                            "which lead? pass --workspace, or send from a worker of a workspace mission",
+                        )?;
+                        if text.trim().is_empty() && files.is_empty() {
+                            return Err("the message is empty".into());
+                        }
+                        let text = match from {
+                            Some(_) => format!("[from {label}] {text}").into(),
+                            None => text,
+                        };
+                        self.chat(ws, text, &files)
+                    }
+                    (None, false, Some(m)) => {
+                        let to: SmallVec<[TaskId; 8]> = self
+                            .mission(m)?
+                            .tasks
+                            .iter()
+                            .filter(|t| {
+                                Some(t.id) != from && !t.status.is_finished() && t.session.is_some()
+                            })
+                            .map(|t| t.id)
+                            .collect();
+                        if to.is_empty() {
+                            return Err(format!("mission {m} has no other running task"));
+                        }
+                        let mut sent = 0;
+                        for t in to {
+                            match self.send_inbox(t, &label, &text, &files).await {
+                                Ok(_) => sent += 1,
+                                Err(e) => self.warn(format!("task {t}: {e}")),
+                            }
+                        }
+                        Ok(
+                            json!({"ok": true, "sent": sent, "warnings": self.warnings})
+                                .to_string(),
+                        )
+                    }
+                    _ => Err("send needs one target: a task, lead, or broadcast".into()),
+                }
+            }
             Req::Tail { session } => {
                 let mut raw = Vec::new();
                 self.backend
                     .tail(session, &mut raw)
+                    .await
                     .map_err(|e| format!("session {session}: {e}"))?;
                 let mut b64 = String::with_capacity(raw.len() / 3 * 4 + 4);
                 ipc::b64_encode(&raw, &mut b64);
@@ -975,7 +1184,27 @@ impl Actor {
 /// Earlier-phase summaries (`prior`) and feedback sections for a worker's prompt.
 fn context(m: &Mission, role: Role, slice: Option<u16>, prior: &mut String, feedback: &mut String) {
     fn summary(t: &TaskInfo) -> &str {
-        t.result.as_ref().map_or("", |r| &r.summary)
+        t.result
+            .as_ref()
+            .map_or_else(|| t.reason.as_deref().unwrap_or(""), |r| &r.summary)
+    }
+    // A rerun (retry, crash) learns why the previous attempt of this round ended; impl
+    // gets its previous attempt below, across rounds.
+    if role != Role::Impl
+        && let Some(t) = m.tasks.iter().rev().find(|t| {
+            t.role == role
+                && t.slice == slice
+                && t.round == m.round
+                && t.status.is_finished()
+                && t.status != TaskStatus::Done
+        })
+    {
+        let _ = writeln!(
+            prior,
+            "Your previous attempt ({:?}): {}",
+            t.status,
+            summary(t)
+        );
     }
     let last_done = |r: Role, slice: Option<u16>| {
         m.tasks
@@ -1113,13 +1342,14 @@ impl Actor {
     async fn send_inbox(
         &mut self,
         task: TaskId,
+        from: &str,
         text: &str,
         files: &[Box<str>],
     ) -> Result<String, String> {
         let t = self.task(task)?;
         let session = t
             .session
-            .filter(|_| t.status == TaskStatus::Running)
+            .filter(|_| !t.status.is_finished())
             .ok_or_else(|| format!("task {task} is not running"))?;
         text_ok(text, "the message")?;
         if text.trim().is_empty() && files.is_empty() {
@@ -1135,11 +1365,11 @@ impl Actor {
             return Err("the inbox path contains terminal control characters".into());
         }
         let (seq, name) = Batch::stage(&dir, files)
-            .and_then(|b| b.publish(text))
+            .and_then(|b| b.publish(from, text))
             .map_err(|e| format!("inbox: {e}"))?;
         let path = dir.join(name);
         let note = format!(
-            "Inbox message {seq:04}: read {} (attachments listed there are files in the same dir).",
+            "[from {from}] Inbox message {seq:04}: read {} (attachments listed there are files in the same dir).",
             path.display()
         );
         self.backend.send(session, &note).await.map_err(|e| {

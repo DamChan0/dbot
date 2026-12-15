@@ -7,9 +7,36 @@ Plan → PlanReview (you approve) → Recon → Impl (parallel slices) → QA �
                                            ↑______ QA failed (max_rounds) ___|
 ```
 
-Workers run in Orca terminal tabs when Orca is running (you watch them live), otherwise in
-PTYs owned by the daemon. Workers report only through `result.json` / `ask.json` in their task
-directory; the engine never parses their terminal output.
+Workers run in herdr-core terminals when its server is up, else in Orca terminal tabs when
+Orca is running (either way you watch them live), otherwise in PTYs owned by the daemon.
+Workers report only through `result.json` / `ask.json` in their task directory; the engine
+never parses their terminal output.
+
+### herdr backend
+
+`backend = "auto"` tries herdr → Orca → PTY: herdr when `$HC_SOCKET` (or
+`$XDG_RUNTIME_DIR/herdr-core/default.sock`) exists and `hc ls` answers within 2 s (dbot
+never starts a herdr-core server itself; `backend = "herdr"` does via `hc`). Each worker
+is a terminal named `dbot-t<task id>` (the task's `id` in `dbot status --json`, which also
+shows it as `terminal`), started with `hc connect` → `terminal.run` so the worker env
+(`DBOT_*`, `PATH`) rides on top of the core's. Labels on every terminal:
+
+| label | value |
+| --- | --- |
+| `dbot` | `1` |
+| `dbot_mission` | mission id |
+| `dbot_task` | task id |
+| `dbot_role` | `planner`, `recon`, `impl`, `qa_verify`, `qa_review` |
+| `dbot_round` | QA rework round |
+| `dbot_slice` | slice index (impl only) |
+
+Watch one with `hc attach dbot-t<id>` (ctrl+\ detaches), list them with
+`hc ls --all --label dbot=1`. Finished terminals stay listed for `hc read` / `dbot tail`;
+cancelling a mission kills and removes its terminals (`hc rm`). Liveness comes from one
+`hc ls --all` per sweep (`live` = alive). Idle nudges use herdr's agent status there: an
+agent shown `working` counts as active; otherwise its idle time runs from the last change of
+its status or turn. A program herdr detects no agent in (status `null`) gets no idle
+nudges, only `task_timeout_min`.
 
 ## Build
 
@@ -63,11 +90,12 @@ target/release/dbot cancel 0
   3 s later. A process that starts its own session (`setsid`, daemons) escapes this.
 - A mission that becomes blocked stops its remaining workers. PTY sessions of finished
   planner/recon/QA tasks are stopped right away; their output stays for `dbot tail` until the
-  mission is done. Orca tabs of finished work stay open.
-- Orca: if the agent in an impl tab has exited, a QA rework round starts a new tab with the
-  previous attempt's summary and the QA findings in its prompt. `dbot tail` is not available
-  there (read the tab). An Orca spawn fails unless `--cwd` is inside a workspace Orca knows
-  (`orca-ide repo add --path <dir>`); use `backend = "pty"` otherwise.
+  mission is done. Orca tabs and herdr terminals of finished work stay open.
+- Orca/herdr: if the agent in an impl terminal has exited, a QA rework round starts a new one
+  with the previous attempt's summary and the QA findings in its prompt. `dbot tail` is not
+  available on Orca (read the tab); on herdr it prints `hc read`. An Orca spawn fails unless
+  `--cwd` is inside a workspace Orca knows (`orca-ide repo add --path <dir>`); use
+  `backend = "pty"` otherwise.
 - `--isolate` (a worktree per mission) is not supported (미지원) and is refused.
 
 **Risk:** real workers run with tool approval turned off (`omp --auto-approve`,
@@ -79,11 +107,18 @@ ssh, scp and rsync, but nothing enforces it: use a repo you can reset, and revie
 
 ```sh
 dbot send 0 "Review this screenshot" --file /tmp/screen.png
+dbot send lead "slice b changes the API" --workspace w0
+dbot send --broadcast 0 "main is red, hold commits"
 dbot chat w0 "What does this show?" --file /tmp/screen.png --file /tmp/context.txt
 ```
 
-`send` works only while the worker is running. It saves an inbox message, then notifies
-the worker's PTY or Orca session. `answer` still replies directly to an outstanding question.
+Targets: a task id (any started, unfinished task), `lead` (the lead chat of `--workspace`,
+else `$DBOT_WORKSPACE`, else the sending worker's workspace; it is queued like a chat message
+and refused when the lead's queue is full), or `--broadcast MISSION` (every running task of
+the mission except the sender). Workers get `dbot` on their `PATH`; run inside a worker
+(`$DBOT_TASK` set), the message is marked `[from task <id> <role>]` (its JSON `from` says
+the same), otherwise `[from user]`. `send` saves an inbox message, then notifies the
+worker's PTY or Orca session. `answer` still replies directly to an outstanding question.
 Repeat `--file` up to 16 times: use absolute paths to regular files, not symlinks.
 The daemon first tries a hard link, then copies if linking is unavailable. A hard-linked
 attachment shares the original inode: do not edit the original in place if you want to
@@ -100,6 +135,19 @@ preserve what you sent.
   task dir). The desktop result tab shows image thumbnails and file buttons.
 - Fake daemon: set `DBOT_FAKE_WAIT_INBOX=1` to make the fake planner wait for one inbox
   message and copy its attachments to its working directory (requires `jq`).
+  `DBOT_FAKE_MODE=crash` exits without a result; `silent` prints nothing and never finishes.
+
+## Liveness
+
+The daemon checks running workers every 15 s. A worker whose process (PTY) or terminal
+(Orca) is gone without `result.json` is retried once in a fresh session; a second crash
+blocks the task with "worker exited without result.json". A worker silent for
+`idle_nudge_min` gets one typed reminder to write its result; silent as long again, it is
+stalled ("idle Nm") and `timeout_action` applies. `task_timeout_min` stays the absolute cap.
+A task that stalls, crashes, fails or is blocked gets its last 40 output lines in
+`tail.txt`; `dbot status` shows the reason and the end of that tail, and the retry's prompt
+carries the reason. Tasks found running after a daemon restart are marked stalled, not
+retried.
 
 ## Workspaces and the lead
 
@@ -172,11 +220,12 @@ appended to the command of the workers of that workspace's missions:
 an unknown agent stops the daemon with the line and column; nothing falls back to defaults.
 
 ```toml
-backend = "auto"          # auto (Orca if running, else pty) | pty | orca
+backend = "auto"          # auto (herdr, else Orca if running, else pty) | pty | orca | herdr
 max_workers = 4           # concurrent workers per mission (not across missions)
 max_rounds = 3            # QA → Impl rework rounds before the mission is blocked
 task_timeout_min = 45     # a task running longer is...
 timeout_action = "mark"   # ...shown as stalled ("mark") or stopped and blocked ("kill")
+idle_nudge_min = 10       # silent this long: one nudge; again: stalled (0 = off)
 plan_approval = true      # false: go from Plan straight to Recon
 impl_agent = "omp"        # planner, recon, impl, qa_verify, qa_ui
 review_agent = "codex"    # qa_review
@@ -220,6 +269,7 @@ Needs the WebKitGTK 4.1 development packages (`libwebkit2gtk-4.1-dev`).
 - `$XDG_STATE_HOME/dbot/missions/<m>/tasks/<t>/`: `prompt.md`, `result.json`, `ask.json`.
   An unparseable result is moved to `result.bad.json` and the worker is asked to rewrite it
   (twice, then the task fails). An answered question becomes `ask.answered.json`.
+  `tail.txt` holds the worker's last output when the task stalled, crashed or ended badly.
 - `$XDG_RUNTIME_DIR/dbot.sock` (mode 0600): line-delimited JSON API used by the CLI. Without
   `XDG_RUNTIME_DIR` it is `$XDG_STATE_HOME/dbot/dbot.sock` (state dir 0700). SIGTERM/SIGINT
   remove it.

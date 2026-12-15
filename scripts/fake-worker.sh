@@ -5,11 +5,23 @@
 #   DBOT_FAKE_QA_FAILS  qa_verify fails slice 0 while DBOT_ROUND < this (default 1)
 #   DBOT_FAKE_SLICES    slices the planner reports (default 2; files a.txt, b.txt, f2.txt, ...)
 #   DBOT_FAKE_WAIT_INBOX  planner waits for this many inbox messages, copies their files (needs jq)
+#   DBOT_FAKE_MODE      crash: print a line, exit 3 without result.json;
+#                       silent: no output, append typed lines to $DBOT_TASK_DIR/typed, never finish
 set -eu
 dir=${DBOT_TASK_DIR:?}
 round=${DBOT_ROUND:-0}
 echo "fake $DBOT_ROLE task ${DBOT_TASK:-?} round $round slice ${DBOT_SLICE:-}"
 sleep "${DBOT_FAKE_DELAY:-1}"
+case ${DBOT_FAKE_MODE:-} in
+crash)
+    echo "fake crash output"
+    exit 3
+    ;;
+silent)
+    while IFS= read -r l; do printf '%s\n' "$l" >> "$dir/typed"; done
+    exit 0
+    ;;
+esac
 
 # Slice i writes a.txt, b.txt, f2.txt, ...
 file_of() {
@@ -22,7 +34,7 @@ if [ "$DBOT_ROLE" = planner ] && [ "${DBOT_FAKE_WAIT_INBOX:-0}" -gt 0 ]; then
     received='[]'
     while [ "$i" -lt "$DBOT_FAKE_WAIT_INBOX" ] && IFS= read -r line; do
         case $line in
-            "Inbox message "*": read "*)
+            *"Inbox message "*": read "*)
                 msg=${line#*: read }
                 msg=${msg% \(attachments listed there are files in the same dir\).}
                 jq -er '.files[]' "$msg" | while IFS= read -r file; do

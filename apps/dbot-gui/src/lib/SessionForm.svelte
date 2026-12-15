@@ -36,6 +36,7 @@
   let agent = $state(ws?.lead_agent ?? 'omp');
   /* svelte-ignore state_referenced_locally */
   let model = $state(ws?.model ?? '');
+  let suggesting = false; // model suggestion popup presumed open; not rendered, so not $state
   /* svelte-ignore state_referenced_locally */
   let effort = $state(ws?.effort ?? 'auto');
   let busy = $state(false);
@@ -136,7 +137,10 @@
 
   <label class="field">
     <span>모델</span>
-    <!-- Escape closes the suggestion popup; it must not also reach the sheet's close-on-Escape. -->
+    <!-- Escape closes the suggestion popup; it must not also reach the sheet's close-on-Escape.
+         The page cannot see whether the popup is open, so treat it as open from typing or a
+         click on the field (WebKitGTK opens the list then; arrow keys don't) until one Escape,
+         a pick or blur: the next Escape closes the sheet. -->
     <input
       class="input"
       bind:value={model}
@@ -145,7 +149,16 @@
       maxlength="100"
       autocomplete="off"
       spellcheck="false"
-      onkeydown={(e) => e.key === 'Escape' && e.stopPropagation()}
+      oninput={(e) => (suggesting = !(e instanceof InputEvent && e.inputType === 'insertReplacementText') && model !== '')}
+      onchange={() => (suggesting = false)}
+      onblur={() => (suggesting = false)}
+      onmousedown={() => (suggesting = true)}
+      onkeydown={(e) => {
+        if (e.key === 'Escape' && suggesting) {
+          suggesting = false;
+          e.stopPropagation();
+        }
+      }}
     />
     <datalist id="session-models">
       {#if agent === 'omp'}

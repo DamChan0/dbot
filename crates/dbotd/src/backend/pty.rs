@@ -1,14 +1,14 @@
 //! Workers in PTYs owned by the engine (fallback when Orca is not running).
 
 use std::io::{self, Read, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dbot_core::SessionId;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::mpsc;
 
 use super::ring::Ring;
-use super::{BackendMsg, SpawnSpec};
+use super::{BackendMsg, Probe, SpawnSpec};
 
 /// How long a stopped worker gets to exit on SIGTERM before its group is SIGKILLed.
 const KILL_GRACE: Duration = Duration::from_secs(3);
@@ -24,6 +24,8 @@ struct PtySession {
     /// `None` once the worker exited or was stopped; the output ring stays for `tail`.
     live: Option<Live>,
     ring: Ring,
+    /// When bytes last went into the ring (spawn time before the first output).
+    last_output: Instant,
 }
 
 pub struct PtyBackend {
@@ -137,6 +139,7 @@ impl PtyBackend {
                 pid,
             }),
             ring: Ring::new(self.ring_bytes),
+            last_output: Instant::now(),
         });
         Ok(())
     }
@@ -181,6 +184,7 @@ impl PtyBackend {
     pub fn output(&mut self, s: SessionId, bytes: &[u8]) {
         if let Some(sess) = self.get(s) {
             sess.ring.push(bytes);
+            sess.last_output = Instant::now();
         }
     }
 
@@ -200,4 +204,33 @@ impl PtyBackend {
         sess.ring.copy_to(out);
         Ok(())
     }
+
+    /// Alive while the PTY is open and the worker process has not exited. Output-less
+    /// children holding the PTY open would hide a dead worker from the reader thread.
+    pub fn probe(&self, s: SessionId) -> Probe {
+        let Some(sess) = self.sessions.get(s.0 as usize).and_then(Option::as_ref) else {
+            return Probe::DEAD;
+        };
+        Probe {
+            alive: Some(sess.live.as_ref().is_some_and(|l| !has_exited(l.pid))),
+            last_output: Some(sess.last_output),
+        }
+    }
+}
+
+/// `try_wait` without reaping (`WNOWAIT`): the reader thread still collects the status.
+fn has_exited(pid: i32) -> bool {
+    // SAFETY: zeroed siginfo_t is a valid out-parameter; plain syscall on our own child.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let r = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    // An error means it is no longer our child to wait for: already reaped.
+    // SAFETY: waitid filled `info` (si_pid stays 0 while the child runs).
+    r != 0 || unsafe { info.si_pid() } != 0
 }
