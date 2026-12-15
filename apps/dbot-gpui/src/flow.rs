@@ -657,6 +657,7 @@ impl Dbot {
                 )
             })
             .when(m.cancelled, |d| d.child("취소된 미션"))
+            .child(self.checklist(m))
             .child(
                 div()
                     .text_sm()
@@ -664,6 +665,43 @@ impl Dbot {
                     .child(format!("워커 그래프 · 라운드 {}", m.round)),
             )
             .child(crate::graph::render(m, &self.graph_views, cx))
+    }
+
+    fn checklist(&self, m: &MissionView) -> impl IntoElement {
+        let checked = m.todos.iter().filter(|todo| todo.done).count();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("체크리스트 · {checked}/{}", m.todos.len())),
+            )
+            .when(m.todos.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child("계획이 준비되면 표시됩니다."),
+                )
+            })
+            .child(
+                div()
+                    .id(("mission-todos", m.id.0 as usize))
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .children(m.todos.iter().map(|todo| {
+                        div()
+                            .text_sm()
+                            .text_color(rgb(if todo.done { MUTED } else { crate::TEXT }))
+                            .child(format!(
+                                "{} {}",
+                                if todo.done { "✓" } else { "□" },
+                                todo.text
+                            ))
+                    })),
+            )
     }
 }
 

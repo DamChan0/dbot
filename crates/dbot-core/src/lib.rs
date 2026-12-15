@@ -8,6 +8,7 @@ pub mod sched;
 
 pub use event::Event;
 pub use id::{MissionId, SessionId, TaskId, WsId};
+pub use mission::Todo;
 pub use model::{
     BackendKind, MissionKind, Phase, ResultStatus, Role, Slice, Solo, TaskStatus, WorkerResult,
 };

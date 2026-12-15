@@ -1,5 +1,6 @@
 //! `dbot`: thin synchronous client for dbotd (plus `dbot daemon` to run it).
 
+mod panel;
 mod skill;
 mod solo;
 mod watch;
@@ -63,6 +64,16 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// List or change a mission's checklist.
+    Todo {
+        mission: u16,
+        #[arg(long, conflicts_with = "undo", value_name = "ID")]
+        done: Option<u32>,
+        #[arg(long, value_name = "ID")]
+        undo: Option<u32>,
+    },
+    #[command(hide = true)]
+    Panel { after: Option<u64> },
     /// Approve a mission's plan.
     Approve { mission: u16 },
     /// Reject a mission's plan; the planner runs again with the reason.
@@ -190,6 +201,7 @@ fn main() -> ExitCode {
         Cmd::Run(run) => return run.execute(&paths),
         Cmd::Wait { ids, json, .. } => return solo::wait(&paths, &ids, json, false),
         Cmd::Workers { json } => return solo::workers(&paths, json),
+        Cmd::Panel { after } => return panel::run(&paths, after),
         Cmd::Ask { question } => {
             return match solo::ask(&question) {
                 Ok(answer) => {
@@ -261,6 +273,27 @@ fn main() -> ExitCode {
                 }
                 Ok(v) => {
                     print_status(&v, &paths);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            };
+        }
+        Cmd::Todo {
+            mission,
+            done,
+            undo,
+        } => {
+            let edit = done
+                .or(undo)
+                .map(|id| json!({"id": id, "done": done.is_some()}));
+            return match call(
+                &paths,
+                &json!({"op": "todo", "mission": mission, "edit": edit}),
+            ) {
+                Ok(v) => {
+                    for todo in v["todos"].as_array().into_iter().flatten() {
+                        println!("{}", todo_line(todo));
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => fail(e),
@@ -538,6 +571,24 @@ fn print_workspaces(v: &Value) {
     }
 }
 
+fn todo_line(todo: &Value) -> String {
+    let check = if todo["done"] == true { "x" } else { " " };
+    let text = dbotd::backend::plain_tail(todo["text"].as_str().unwrap_or("").as_bytes());
+    format!(
+        "- [{check}] {}  {}",
+        todo["id"],
+        text.lines().next().unwrap_or("")
+    )
+}
+
+fn todo_progress(m: &Value) -> (usize, usize) {
+    let todos = m["todos"].as_array().map_or(&[][..], Vec::as_slice);
+    (
+        todos.iter().filter(|t| t["done"] == true).count(),
+        todos.len(),
+    )
+}
+
 fn print_status(v: &Value, paths: &Paths) {
     let empty = Vec::new();
     let missions = v["missions"].as_array().unwrap_or(&empty);
@@ -548,8 +599,9 @@ fn print_status(v: &Value, paths: &Paths) {
         println!("no missions");
     }
     for m in missions {
+        let (done, total) = todo_progress(m);
         println!(
-            "#{} {}  [{} round {}{}]  {}{}",
+            "#{} {}  [{} round {}{}]  {done}/{total} todos  {}{}",
             m["id"],
             s(&m["title"]),
             s(&m["phase"]),

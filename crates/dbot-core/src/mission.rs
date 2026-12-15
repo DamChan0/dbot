@@ -10,6 +10,10 @@ use crate::{
     TaskId, TaskStatus, WorkerResult, WsId,
 };
 
+#[path = "todos.rs"]
+mod todos;
+pub use todos::Todo;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Policy {
     pub max_workers: u8,
@@ -83,6 +87,10 @@ pub struct Mission {
     pub slices: Vec<Slice>,
     pub ui_change: bool,
     pub tasks: Vec<TaskInfo>,
+    #[serde(default)]
+    pub todos: Vec<Todo>,
+    #[serde(skip)]
+    pipeline_todos: bool,
     #[serde(skip)]
     pub policy: Policy,
     #[serde(skip)]
@@ -121,6 +129,8 @@ impl Mission {
             slices: Vec::new(),
             ui_change: false,
             tasks: Vec::new(),
+            todos: Vec::new(),
+            pipeline_todos: false,
             policy,
             slice_done: Vec::new(),
             slice_started: Vec::new(),
@@ -402,12 +412,18 @@ impl Mission {
     }
 
     fn emit(&mut self, ev: Event, out: &mut Vec<Effect>) {
-        self.apply_event(&ev);
+        let changed = self.apply_event(&ev);
         out.push(Effect::Emit(ev));
+        if changed {
+            out.push(Effect::Emit(Event::TodosChanged {
+                mission: self.id,
+                todos: self.todos.clone(),
+            }));
+        }
     }
 
     /// Applies one logged event. Used live (via `emit`) and for replay.
-    pub fn apply_event(&mut self, ev: &Event) {
+    pub fn apply_event(&mut self, ev: &Event) -> bool {
         match ev {
             Event::MissionCreated {
                 title,
@@ -486,7 +502,7 @@ impl Mission {
                 handle,
             } => {
                 let Some(t) = self.task_mut(*task) else {
-                    return;
+                    return false;
                 };
                 t.status = TaskStatus::Running;
                 t.session = Some(*session);
@@ -502,7 +518,7 @@ impl Mission {
             Event::TaskFinished { task, result } => {
                 let n = self.slices.len();
                 let Some(t) = self.task_mut(*task) else {
-                    return;
+                    return false;
                 };
                 t.status = match result.status {
                     ResultStatus::Done => TaskStatus::Done,
@@ -562,7 +578,7 @@ impl Mission {
             Event::PlanRejected { reason, .. } => self.rejection = Some(reason.clone()),
             Event::TaskRetried { task, reason } => {
                 let Some(t) = self.task_mut(*task) else {
-                    return;
+                    return false;
                 };
                 t.status = TaskStatus::Retried;
                 t.ask = None;
@@ -590,7 +606,9 @@ impl Mission {
                     }
                 }
             }
+            Event::TodosChanged { .. } => {}
         }
+        self.update_todos(ev)
     }
 
     /// Running tasks become stalled; solo tasks still in the queue can start after recovery.

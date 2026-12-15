@@ -466,10 +466,15 @@ impl Actor {
 
     /// Applies an engine-originated event, then records it.
     fn emit(&mut self, m: MissionId, ev: Event) {
-        if let Some(i) = self.idx(m) {
-            self.missions[i].apply_event(&ev);
-        }
+        let changed = self.idx(m).filter(|&i| self.missions[i].apply_event(&ev));
         self.record(m, &ev);
+        if let Some(i) = changed {
+            let ev = Event::TodosChanged {
+                mission: m,
+                todos: self.missions[i].todos.clone(),
+            };
+            self.record(m, &ev);
+        }
     }
 
     async fn pump(&mut self) {
@@ -640,6 +645,7 @@ impl Actor {
                 notes,
                 context_files,
                 solo: mission.solo.as_deref(),
+                todos: &mission.todos,
             },
             &mut text,
         );
@@ -1082,6 +1088,7 @@ impl Actor {
             return self.wait_runs(ids, reply);
         }
         let r = if let Req::Subscribe = req {
+            self.subs.retain(|s| !s.is_closed());
             let (tx, rx) = mpsc::channel(256);
             self.subs.push(tx);
             Reply::Stream(self.snapshot(), rx)
@@ -1203,6 +1210,21 @@ impl Actor {
                 unreachable!("answered in call()")
             }
             Req::Snapshot | Req::Subscribe => Ok(self.snapshot()),
+            Req::Todo { mission, edit } => {
+                let list = &self.mission(mission)?.todos;
+                if let Some(edit) = edit {
+                    let index = list
+                        .iter()
+                        .position(|t| t.id == edit.id)
+                        .ok_or_else(|| format!("mission {mission} has no todo {}", edit.id))?;
+                    if list[index].done != edit.done {
+                        let mut todos = list.clone();
+                        todos[index].done = edit.done;
+                        self.emit(mission, Event::TodosChanged { mission, todos });
+                    }
+                }
+                Ok(json!({"ok": true, "todos": self.mission(mission)?.todos}).to_string())
+            }
             Req::Approve { mission } | Req::Reject { mission, .. }
                 if self.mission(mission)?.phase != Phase::PlanReview =>
             {

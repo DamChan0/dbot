@@ -1,3 +1,4 @@
+use dbot_core::Todo;
 use dbot_core::{
     BackendKind, Event, MissionId, MissionKind, Phase, ResultStatus, Role, SessionId, Slice,
     TaskId, TaskStatus, WorkerResult, WsId,
@@ -18,6 +19,8 @@ pub struct MissionView {
     pub slices: Vec<Slice>,
     pub ui_change: bool,
     pub tasks: Vec<TaskView>,
+    #[serde(default)]
+    pub todos: Vec<Todo>,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +74,7 @@ pub fn apply(missions: &mut Vec<MissionView>, update: MissionEvent) -> bool {
                 Phase::Plan
             },
             round: 0,
+            todos: Vec::new(),
             cancelled: false,
             slices: Vec::new(),
             ui_change: false,
@@ -82,6 +86,7 @@ pub fn apply(missions: &mut Vec<MissionView>, update: MissionEvent) -> bool {
         return false;
     };
     match event {
+        Event::TodosChanged { todos, .. } => m.todos = todos,
         Event::PhaseEntered { phase, round, .. } => {
             m.phase = phase;
             m.round = round;

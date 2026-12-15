@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
+use std::io::Read as _;
 
-use dbot_core::{MissionKind, Solo};
+use dbot_core::{MissionKind, Solo, Todo};
 
 use super::*;
 use crate::ipc::RunRequest;
@@ -197,6 +198,16 @@ impl Actor {
             b.keep();
             files
         });
+        let todos = if req.spec {
+            let mut markdown = String::new();
+            files
+                .first()
+                .and_then(|file| fs::File::open(&**file).ok())
+                .filter(|file| file.take(1024 * 1024).read_to_string(&mut markdown).is_ok())
+                .map_or_else(Vec::new, |_| Todo::checklist(&markdown, true))
+        } else {
+            Vec::new()
+        };
         let event = Event::MissionCreated {
             id,
             title: req.title,
@@ -214,6 +225,9 @@ impl Actor {
         };
         self.missions.push(Mission::new(id, self.policy));
         self.emit(id, event);
+        if !todos.is_empty() {
+            self.emit(id, Event::TodosChanged { mission: id, todos });
+        }
         self.inputs.push_back((id, Input::Start));
         self.pump().await;
         Ok(json!({"ok": true, "mission": id}).to_string())
