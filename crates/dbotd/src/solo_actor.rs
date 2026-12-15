@@ -66,6 +66,10 @@ pub(super) struct Waiter {
 }
 
 impl Waiter {
+    pub(super) fn is_closed(&self) -> bool {
+        self.reply.is_closed()
+    }
+
     fn ready(&self) -> bool {
         self.runs.iter().all(|(_, r)| r.is_some())
     }
@@ -373,7 +377,7 @@ impl Actor {
         let mut j = 0;
         while j < self.run_waiters.len() {
             let w = &mut self.run_waiters[j];
-            if w.reply.is_closed() {
+            if w.is_closed() {
                 self.run_waiters.swap_remove(j);
                 continue;
             }

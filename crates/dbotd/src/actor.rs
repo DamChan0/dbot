@@ -81,8 +81,19 @@ pub async fn run(cfg: Config, paths: Paths) -> io::Result<()> {
         actor.missions.len()
     );
     actor.recover().await;
-    let mut tick = tokio::time::interval(Duration::from_secs(60));
+    let mut timer = std::pin::pin!(None);
     loop {
+        let deadline = actor.next_timeout();
+        if deadline
+            != timer
+                .as_ref()
+                .get_ref()
+                .as_ref()
+                .map(tokio::time::Sleep::deadline)
+        {
+            // Drop a previously polled sleep when the last eligible task leaves.
+            timer.as_mut().set(deadline.map(tokio::time::sleep_until));
+        }
         tokio::select! {
             r = listener.accept() => {
                 if let Ok((s, _)) = r {
@@ -95,7 +106,11 @@ pub async fn run(cfg: Config, paths: Paths) -> io::Result<()> {
             Some(d) = lead_rx.recv() => actor.lead_done(d),
             Some(r) = usage_rx.recv() => actor.usage_done(r),
             Some(r) = models_rx.recv() => actor.models_done(r),
-            _ = tick.tick() => actor.check_timeouts().await,
+            () = async {
+                if let Some(timer) = timer.as_mut().as_pin_mut() {
+                    timer.await;
+                }
+            }, if deadline.is_some() => actor.check_timeouts().await,
             _ = term.recv() => break,
             _ = int.recv() => break,
         }
@@ -809,13 +824,25 @@ impl Actor {
         }
     }
 
+    fn timeout_limit(&self) -> Duration {
+        Duration::from_secs(u64::from(self.cfg.task_timeout_min) * 60)
+    }
+
+    fn next_timeout(&self) -> Option<tokio::time::Instant> {
+        // Entries are appended in start order; all removals preserve that order.
+        self.running
+            .first()
+            .map(|&(_, started)| (started + self.timeout_limit()).into())
+    }
+
     /// Over the limit: marked stalled, or with `timeout_action = "kill"` stopped and blocked.
     async fn check_timeouts(&mut self) {
         let min = self.cfg.task_timeout_min;
-        let limit = Duration::from_secs(u64::from(min) * 60);
+        let limit = self.timeout_limit();
+        let now = Instant::now();
         let mut over: SmallVec<[TaskId; 4]> = SmallVec::new();
         self.running.retain(|&(t, at)| {
-            let late = at.elapsed() > limit;
+            let late = now >= at + limit;
             if late {
                 over.push(t);
             }
@@ -850,7 +877,11 @@ impl Actor {
         .unwrap_or_else(ipc::error_line)
     }
 
-    async fn call(&mut self, Call { req, reply }: Call) {
+    async fn call(&mut self, call: Call) {
+        let Call::Request { req, reply } = call else {
+            self.run_waiters.retain(|w| !w.is_closed());
+            return;
+        };
         if let Req::Usage { refresh } = req {
             return self.usage(refresh, reply);
         }
@@ -1759,5 +1790,100 @@ impl Actor {
         for w in self.models_waiters.drain(..) {
             let _ = w.send(Reply::Line(line.clone()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::BackendChoice;
+    use tokio::io::AsyncWriteExt;
+
+    fn test_actor(paths: Paths) -> Actor {
+        Actor::new(
+            Config {
+                backend: BackendChoice::Pty,
+                ..Config::default()
+            },
+            paths,
+            mpsc::channel(1).0,
+            mpsc::channel(1).0,
+            mpsc::channel(1).0,
+            mpsc::channel(1).0,
+        )
+        .unwrap()
+    }
+
+    fn add_running_solo(actor: &mut Actor, started: Instant) -> TaskId {
+        let id = MissionId(0);
+        let task = TaskId::new(id, 0);
+        let mut mission = Mission::new(id, actor.policy);
+        mission.kind = MissionKind::Solo;
+        mission.phase = Phase::Impl;
+        mission.apply_event(&Event::TaskQueued {
+            task,
+            mission: id,
+            role: Role::Impl,
+            slice: None,
+        });
+        mission.apply_event(&Event::TaskStarted {
+            task,
+            session: SessionId(0),
+            backend: BackendKind::Pty,
+            handle: None,
+        });
+        actor.missions.push(mission);
+        actor.running.push((task, started));
+        task
+    }
+
+    #[tokio::test]
+    async fn active_task_arms_timeout_and_expiry_disarms_it() {
+        for (action, expected) in [
+            (TimeoutAction::Mark, TaskStatus::Stalled),
+            (TimeoutAction::Kill, TaskStatus::Blocked),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut actor = test_actor(Paths::under(root.path()));
+            actor.cfg.task_timeout_min = 1;
+            actor.cfg.timeout_action = action;
+            assert!(actor.next_timeout().is_none());
+
+            let started = Instant::now() - Duration::from_secs(61);
+            let task = add_running_solo(&mut actor, started);
+            let deadline = actor.next_timeout().expect("running task must arm timeout");
+            assert_eq!(deadline.into_std() - started, Duration::from_secs(60));
+            tokio::time::sleep_until(deadline).await;
+            actor.check_timeouts().await;
+
+            assert_eq!(actor.task(task).unwrap().status, expected);
+            assert!(actor.next_timeout().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn disconnected_wait_is_released_without_finishing_the_run() {
+        let root = tempfile::tempdir().unwrap();
+        let mut actor = test_actor(Paths::under(root.path()));
+        add_running_solo(&mut actor, Instant::now());
+
+        let (server, mut client) = UnixStream::pair().unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        tokio::join!(ipc::serve(server, tx), async {
+            client
+                .write_all(b"{\"op\":\"wait\",\"ids\":[0]}\n")
+                .await
+                .unwrap();
+            actor.call(rx.recv().await.unwrap()).await;
+            assert_eq!(actor.run_waiters.len(), 1);
+            drop(client);
+            let cleanup = tokio::time::timeout(Duration::from_millis(250), rx.recv())
+                .await
+                .expect("disconnect must wake the actor")
+                .unwrap();
+            actor.call(cleanup).await;
+            assert!(actor.run_waiters.is_empty());
+            assert_eq!(actor.missions[0].phase, Phase::Impl);
+        });
     }
 }

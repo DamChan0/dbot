@@ -157,9 +157,12 @@ pub enum Reply {
     Stream(String, mpsc::Receiver<Rc<str>>),
 }
 
-pub struct Call {
-    pub req: Req,
-    pub reply: oneshot::Sender<Reply>,
+pub enum Call {
+    Request {
+        req: Req,
+        reply: oneshot::Sender<Reply>,
+    },
+    WaitDisconnected,
 }
 
 pub fn error_line(msg: impl std::fmt::Display) -> String {
@@ -182,11 +185,24 @@ pub async fn serve(stream: UnixStream, actor: mpsc::Sender<Call>) {
         let reply = match serde_json::from_str::<Req>(&line) {
             Err(e) => Reply::Line(error_line(format_args!("bad request: {e}"))),
             Ok(req) => {
-                let (tx, rx) = oneshot::channel();
-                if actor.send(Call { req, reply: tx }).await.is_err() {
+                let wait = matches!(req, Req::Wait { .. });
+                let (tx, mut rx) = oneshot::channel();
+                if actor.send(Call::Request { req, reply: tx }).await.is_err() {
                     return;
                 }
-                match rx.await {
+                let reply = tokio::select! {
+                    biased;
+                    reply = &mut rx => reply,
+                    // Requests are sequential. EOF or further input abandons a pending reply.
+                    _ = r.fill_buf() => {
+                        drop(rx);
+                        if wait {
+                            let _ = actor.send(Call::WaitDisconnected).await;
+                        }
+                        return;
+                    }
+                };
+                match reply {
                     Ok(r) => r,
                     Err(_) => return,
                 }
