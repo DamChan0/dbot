@@ -164,6 +164,7 @@ All keys are optional in `$XDG_CONFIG_HOME/dbot/config.toml` (default `~/.config
 | --- | --- | --- |
 | `backend` | `"pty"` | Dbot-owned PTYs. Opt in to `"herdr"` or `"orca"` explicitly; `"auto"` is no longer accepted. |
 | `max_workers` | `4` | Concurrent solo runs daemon-wide; slice limit per mission. |
+| `max_total_workers` | `8` | Daemon-wide cap on running mission workers across all missions. Extra spawns queue and start as slots free, fewest-running mission first (ties by arrival), so one large mission cannot starve the rest. `max_workers` still limits slices per mission. |
 | `max_rounds` | `3` | QA rework rounds before blocking. |
 | `keep_finished` | `5` | Finished missions kept in the active list; older ones move to history (`dbot remove` moves one at once). |
 | `history_limit` | `30` | History entries kept (`dbot history`); older ones are deleted with their `missions/<id>` directory. Ids are never reused. |
@@ -197,6 +198,8 @@ Built-in worker commands: `omp --auto-approve`, `claude --dangerously-skip-permi
 
 Run `./scripts/perf-check.sh` with installed binaries (or set `DBOT_BIN` to their directory). It uses Linux `/proc`, `python3`, `xvfb-run`, `xwininfo`, `jq`, and a software Vulkan ICD (Mesa lavapipe) to test an isolated fake engine and GUI. `./scripts/perf-check.sh --gpui` uses the live systemd engine and a DRI3-capable X11 session; leave the desktop alone while it samples. CPU is a percentage of one core. GUI memory sums the client and its descendants, excluding the independently running daemon.
 
+`./scripts/bench-parallel.sh a [N...]` measures engine overhead with fake workers (N concurrent solo runs, default 1 4 8 16); `b [N]` runs N real omp tasks at once with `$BENCH_MODEL`; `all` runs both. Output is a markdown table.
+
 Local X11 measurements with the real daemon (focused / unfocused):
 
 | Desktop | PSS (MiB) | RSS (MiB) | Idle CPU | CPU sample |
@@ -211,6 +214,11 @@ Local X11 measurements with the real daemon (focused / unfocused):
 | Blocked `dbot wait` client | No polling; CPU ≤ 1 tick per 10 s. |
 | Idle GUI, focused or unfocused | Live GPUI gate: PSS ≤ 100 MiB after 60 s; CPU ≤ 1% over 30 s. Automatic usage refresh no more than every 120 s, only while its panel is visible on the active window. |
 | Event fan-out | One shared `Rc<str>` payload per broadcast, no per-subscriber payload copy. |
+
+### Scheduling and fast paths
+
+- **Global cap:** every mission-worker spawn passes one gate (`max_total_workers`). A freed slot goes to the queued task whose mission has the fewest running workers; a retry or a finished task drops its queued entry.
+- **Dependency-triggered start:** an Impl slice starts as soon as its dependencies finish, up to `max_workers` per mission; it does not wait for sibling slices.
 
 ## State and data
 

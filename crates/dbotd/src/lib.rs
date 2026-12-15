@@ -3,6 +3,7 @@
 pub mod actor;
 pub mod backend;
 pub mod config;
+pub mod gsched;
 mod inbox;
 pub mod ipc;
 pub mod lead;

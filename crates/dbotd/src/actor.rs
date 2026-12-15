@@ -28,6 +28,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::backend::pty::kill_group;
 use crate::backend::{Backend, BackendMsg, SpawnSpec};
 use crate::config::{Config, TimeoutAction};
+use crate::gsched::Gate;
 use crate::inbox::Batch;
 use crate::ipc::{self, Call, Reply, Req};
 use crate::lead::{self, Done, Outcome};
@@ -290,6 +291,10 @@ struct Actor {
     next_session: u32,
     /// Started tasks still waiting for a result, for the liveness sweep.
     running: Vec<Run>,
+    /// Spawn requests of Full missions waiting for a global worker slot.
+    gate: Gate<(Role, Option<u16>, Option<SessionId>)>,
+    /// Alternates free slots between gated Full tasks and queued solo runs.
+    solo_turn: bool,
     subs: Vec<mpsc::Sender<Rc<str>>>,
     run_waiters: Vec<solo_actor::Waiter>,
     /// Agent sessions in dbot mode (`dbot session attach`).
@@ -384,6 +389,8 @@ impl Actor {
             next_session,
             next_mission,
             running: Vec::new(),
+            gate: Gate::default(),
+            solo_turn: false,
             subs: Vec::new(),
             run_waiters: Vec::new(),
             sessions: Sessions::default(),
@@ -531,8 +538,17 @@ impl Actor {
     async fn pump(&mut self) {
         loop {
             let Some((m, input)) = self.inputs.pop_front() else {
-                if self.start_next_solo().await {
-                    continue;
+                if self.running.len() < self.cap() {
+                    if std::mem::take(&mut self.solo_turn) {
+                        if self.start_next_solo().await || self.drain_gate().await {
+                            continue;
+                        }
+                    } else if self.drain_gate().await {
+                        self.solo_turn = true;
+                        continue;
+                    } else if self.start_next_solo().await {
+                        continue;
+                    }
                 }
                 break;
             };
@@ -547,6 +563,7 @@ impl Actor {
                         match &ev {
                             Event::TaskFinished { task, .. } | Event::TaskRetried { task, .. } => {
                                 self.running.retain(|r| r.task != *task);
+                                self.gate.remove(*task);
                                 self.rewrites.retain(|(t, _)| t != task);
                                 // Only impl sessions are ever resumed.
                                 if let Some(t) = self.missions[i].task(*task)
@@ -587,7 +604,7 @@ impl Actor {
                         resume,
                     } => {
                         if self.missions[i].kind == MissionKind::Full {
-                            self.spawn_task(task, role, slice, resume).await;
+                            self.gate.push(task, (role, slice, resume));
                         }
                     }
                     Effect::NeedApproval => {
@@ -644,6 +661,7 @@ impl Actor {
             self.emit(m, Event::TaskFinished { task: t, result: r });
         }
         self.running.retain(|r| r.task.mission() != m);
+        self.gate.purge(m);
         self.rewrites.retain(|(t, _)| t.mission() != m);
         self.store.close(m);
         for s in sessions {
@@ -658,6 +676,22 @@ impl Actor {
                 self.warn(format!("stopping session {s}: {e}"));
             }
         }
+    }
+
+    /// Daemon-wide cap on running workers (Full and solo).
+    fn cap(&self) -> usize {
+        usize::from(self.cfg.max_total_workers.max(1))
+    }
+
+    /// Starts one gated task if a global slot is free.
+    async fn drain_gate(&mut self) -> bool {
+        let running: Vec<TaskId> = self.running.iter().map(|r| r.task).collect();
+        let cap = self.cap();
+        let Some((task, (role, slice, resume))) = self.gate.pop(cap, &running) else {
+            return false;
+        };
+        self.spawn_task(task, role, slice, resume).await;
+        true
     }
 
     async fn spawn_task(
