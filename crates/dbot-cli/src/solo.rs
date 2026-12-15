@@ -130,7 +130,14 @@ pub(crate) fn wait(paths: &Paths, ids: &[u16], json: bool, single: bool) -> Exit
         let Some(run) = runs.first() else {
             return fail("daemon did not return the run result");
         };
-        print_result(&run["result"], json);
+        let mut result = run["result"].clone();
+        if json && run["usage_limit"].is_object() {
+            result["usage_limit"] = run["usage_limit"].clone();
+        }
+        print_result(&result, json);
+        if !json {
+            print_guide(run);
+        }
     } else if json {
         println!("{}", reply["runs"]);
     } else {
@@ -145,9 +152,18 @@ pub(crate) fn wait(paths: &Paths, ids: &[u16], json: bool, single: bool) -> Exit
                 }
             );
             print_result(&run["result"], false);
+            print_guide(run);
         }
     }
     ExitCode::from(code)
+}
+
+/// Under a run that stopped on a usage limit: the alternatives, so the caller asks the
+/// user which to retry with.
+fn print_guide(run: &Value) {
+    for l in super::guide_lines(&run["usage_limit"]) {
+        println!("{l}");
+    }
 }
 
 fn print_result(result: &Value, json: bool) {

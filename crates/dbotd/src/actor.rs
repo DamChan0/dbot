@@ -31,6 +31,7 @@ use crate::config::{Config, TimeoutAction};
 use crate::inbox::Batch;
 use crate::ipc::{self, Call, Reply, Req};
 use crate::lead::{self, Done, Outcome};
+use crate::limit;
 use crate::models;
 use crate::paths::Paths;
 use crate::prompt::{self, PromptCtx};
@@ -45,6 +46,8 @@ use crate::workspace::{self, ChatMsg, Effort, LeadAgent, Workspace};
 const MAX_TITLE: usize = 16 * 1024;
 /// Times a worker is asked to rewrite an unparseable result.json before its task fails.
 const MAX_REWRITES: u8 = 2;
+/// Longest a limit hit waits for a fresh `dbot usage` before offering no alternatives.
+const USAGE_WAIT_SECS: u64 = 5;
 /// Longest accepted chat message or workspace notes.
 const MAX_TEXT: usize = 64 * 1024;
 
@@ -219,6 +222,10 @@ struct Run {
     stalled: bool,
     /// When the worker was first seen gone, and how it ended.
     dead: Option<(Instant, Box<str>)>,
+    /// The end of the output so far, for limit detection across chunk boundaries.
+    carry: Vec<u8>,
+    /// A usage limit was reported for this attempt.
+    limited: bool,
 }
 
 enum Todo {
@@ -711,7 +718,22 @@ impl Actor {
             return fail(self, msg);
         }
         let run = mission.solo.as_deref();
-        let agent = run.map_or_else(|| self.cfg.agent_for(role), |run| &*run.agent);
+        let info = mission.task(task);
+        let model = run.map_or_else(
+            || {
+                info.and_then(|t| t.model.as_deref())
+                    .unwrap_or("")
+                    .to_owned()
+            },
+            |run| run.model.to_string(),
+        );
+        let agent = run.map_or_else(
+            || {
+                info.and_then(|t| t.agent.as_deref())
+                    .unwrap_or_else(|| self.cfg.agent_for(role))
+            },
+            |run| &*run.agent,
+        );
         let Some(cmd) = self.cfg.agent_cmd(agent, role) else {
             let msg = format!("unknown agent {agent:?} (see [agents] in config)");
             return fail(self, msg);
@@ -772,11 +794,22 @@ impl Actor {
                         Err(e) => return fail(self, e),
                     }
                 } else {
-                    let extra = mission
+                    let ws = mission
                         .workspace
                         .and_then(|w| self.ws_idx(w).ok())
-                        .map(|k| lead::worker_args(cmd, &self.workspaces[k].cfg))
-                        .unwrap_or_default();
+                        .map(|k| &self.workspaces[k].cfg);
+                    let extra = match (model.is_empty(), ws) {
+                        (true, Some(ws)) => lead::worker_args(cmd, ws),
+                        // A switched model: its flag, plus the workspace's effort.
+                        (false, ws) => {
+                            let cli = cmd
+                                .first()
+                                .map_or("", |c| c.rsplit('/').next().unwrap_or(c));
+                            lead::model_args(cli, &model, ws.map_or(Effort::Auto, |w| w.effort))
+                        }
+                        (true, None) => Vec::new(),
+                    };
+                    env.push(("DBOT_MODEL", model.clone()));
                     if extra.is_empty() {
                         cmd
                     } else {
@@ -808,6 +841,8 @@ impl Actor {
             nudged: None,
             stalled: false,
             dead: None,
+            carry: Vec::new(),
+            limited: false,
         });
         let backend = self.backend.kind();
         let handle = self.backend.handle(session);
@@ -898,6 +933,18 @@ impl Actor {
             BackendMsg::Output(s, bytes) => {
                 self.backend.output(s, &bytes);
                 self.note_activity(s);
+                let Some(run) = self
+                    .running
+                    .iter_mut()
+                    .find(|r| r.session == s && !r.limited)
+                else {
+                    return;
+                };
+                if let Some(hit) = limit::scan(&mut run.carry, &bytes) {
+                    run.limited = true;
+                    let t = run.task;
+                    self.usage_limit(t, hit).await;
+                }
             }
             BackendMsg::Exited(s, how) => {
                 self.backend.exited(s);
@@ -907,10 +954,26 @@ impl Actor {
                 let t = run.task;
                 let at = run.dead.as_ref().map_or_else(Instant::now, |d| d.0);
                 run.dead = Some((at, how.clone()));
+                let limited = run.limited;
                 let m = t.mission();
                 let open = self.task(t).is_ok_and(|t| !t.status.is_finished());
                 let dir = self.paths.task_dir(m, t);
-                if open && self.mission(m).is_ok_and(|m| m.kind == MissionKind::Solo) {
+                let solo = self.mission(m).is_ok_and(|m| m.kind == MissionKind::Solo);
+                // A worker that exited without finishing may have said why on its way out.
+                if open
+                    && !limited
+                    && !dir
+                        .join(if solo { "turn.done" } else { "result.json" })
+                        .exists()
+                    && let Ok(text) = self.backend.recent(s).await
+                    && let Some(hit) = limit::find(&text)
+                {
+                    if let Some(r) = self.running.iter_mut().find(|r| r.session == s) {
+                        r.limited = true;
+                    }
+                    return self.usage_limit(t, hit).await;
+                }
+                if open && solo {
                     let r = if dir.join("turn.done").is_file() {
                         self.worker_turn_result(t)
                     } else {
@@ -1019,10 +1082,101 @@ impl Actor {
         }
         for (t, d) in todo {
             match d {
-                Todo::Nudge(s) => self.nudge(t, s).await,
-                Todo::Stall(reason) => self.stall(t, reason).await,
+                Todo::Nudge(s) => {
+                    if !self.limit_in_output(t, s).await {
+                        self.nudge(t, s).await
+                    }
+                }
+                Todo::Stall(reason) => {
+                    let session = self.task(t).ok().and_then(|x| x.session);
+                    if let Some(s) = session
+                        && self.limit_in_output(t, s).await
+                    {
+                        continue;
+                    }
+                    self.stall(t, reason).await
+                }
                 Todo::Crash(how) => self.crashed(t, how).await,
             }
+        }
+    }
+
+    /// A silent worker (Orca and herdr send no output events) may be sitting at a limit
+    /// message; true when it was, and the task is blocked with the alternatives.
+    async fn limit_in_output(&mut self, t: TaskId, s: SessionId) -> bool {
+        if self.running.iter().any(|r| r.task == t && r.limited) {
+            return true;
+        }
+        let Ok(text) = self.backend.recent(s).await else {
+            return false;
+        };
+        let Some(hit) = limit::find(&text) else {
+            return false;
+        };
+        if let Some(r) = self.running.iter_mut().find(|r| r.task == t) {
+            r.limited = true;
+        }
+        self.usage_limit(t, hit).await;
+        true
+    }
+
+    /// The worker hit its provider's usage limit: block the task now (no idle wait) with
+    /// the other agent/model pairs that have headroom, from the same data as `dbot usage`.
+    async fn usage_limit(&mut self, t: TaskId, hit: limit::Hit) {
+        let m = t.mission();
+        let Some((agent, model, session)) = self.mission(m).ok().and_then(|mi| {
+            let task = mi.task(t).filter(|x| !x.status.is_finished())?;
+            let (agent, model) = match mi.solo.as_deref() {
+                Some(s) => (s.agent.to_string(), s.model.to_string()),
+                None => (
+                    task.agent
+                        .as_deref()
+                        .unwrap_or_else(|| self.cfg.agent_for(task.role))
+                        .to_owned(),
+                    task.model.as_deref().unwrap_or("").to_owned(),
+                ),
+            };
+            Some((agent, model, task.session))
+        }) else {
+            return;
+        };
+        let provider = limit::provider_of(&hit, &agent, &model);
+        let items = self.usage_items().await;
+        let alts = limit::alternatives(&items, &self.cfg.fallbacks, &provider, (&agent, &model), t);
+        let found = limit::build(hit, provider, &agent, &model, alts);
+        eprintln!("dbotd: task {t} hit a usage limit ({})", found.line);
+        self.save_tail(t).await;
+        let result = found.result();
+        self.emit(
+            m,
+            Event::UsageLimit {
+                task: t,
+                limit: Box::new(found),
+            },
+        );
+        // Finished first, so the worker's exit is not taken for a crash.
+        self.finished(m, t, result).await;
+        if let Some(s) = session
+            && let Err(e) = self.backend.stop(s).await
+        {
+            self.warn(format!("stopping session {s}: {e}"));
+        }
+    }
+
+    /// Usage items from the cache, else fetched now (bounded: the actor waits for it).
+    // ponytail: blocks the actor up to USAGE_WAIT_SECS once per limit hit; fine at that rate.
+    async fn usage_items(&self) -> Vec<usage::Item> {
+        if let Some((at, line)) = &self.usage_cache
+            && at.elapsed() < Duration::from_secs(usage::CACHE_SECS)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(line)
+            && let Ok(items) = serde_json::from_value(v["items"].clone())
+        {
+            return items;
+        }
+        let wait = Duration::from_secs(USAGE_WAIT_SECS);
+        match tokio::time::timeout(wait, usage::fetch(&self.cfg.usage_cmd)).await {
+            Ok(Ok(items)) => items,
+            _ => Vec::new(),
         }
     }
 
@@ -1166,6 +1320,87 @@ impl Actor {
         Ok(mi)
     }
 
+    /// An agent that exists plus a model that is safe in its argv.
+    fn pair_ok(&self, agent: &str, model: &str) -> Result<(Box<str>, Box<str>), String> {
+        let agent = agent.trim();
+        if self.cfg.agent_cmd(agent, Role::Impl).is_none() {
+            return Err(format!("unknown agent {agent:?} (see [agents] in config)"));
+        }
+        Ok((agent.into(), model_ok(model)?.into()))
+    }
+
+    /// What `dbot retry --agent --model` switches the task's mission to: an omitted
+    /// agent keeps the task's, an omitted model keeps its too unless the agent changed.
+    fn resolve_switch(
+        &self,
+        task: TaskId,
+        agent: Option<&str>,
+        model: Option<&str>,
+    ) -> Result<(Box<str>, Box<str>), String> {
+        let mi = self.mission(task.mission())?;
+        let t = self.task(task)?;
+        let (cur_agent, cur_model) = match mi.solo.as_deref() {
+            Some(s) => (&*s.agent, &*s.model),
+            None => (
+                t.agent
+                    .as_deref()
+                    .unwrap_or_else(|| self.cfg.agent_for(t.role)),
+                t.model.as_deref().unwrap_or(""),
+            ),
+        };
+        let agent = agent.map_or(cur_agent, str::trim);
+        let model = match model {
+            Some(m) => m,
+            None if agent == cur_agent => cur_model,
+            None => "",
+        };
+        if let Some(solo) = mi.solo.as_deref()
+            && solo.worker.is_some()
+            && !matches!(agent, "omp" | "claude" | "codex" | "fake")
+        {
+            return Err(format!("named workers do not support agent {agent:?}"));
+        }
+        self.pair_ok(agent, model)
+    }
+
+    /// Records the switch; a named worker keeps it for its later turns.
+    fn switch_model(
+        &mut self,
+        task: TaskId,
+        agent: Box<str>,
+        model: Box<str>,
+    ) -> Result<(), String> {
+        let m = task.mission();
+        let worker = self
+            .mission(m)?
+            .solo
+            .as_deref()
+            .and_then(|s| s.worker.as_deref())
+            .map(|name| solo::worker_dir(&self.paths.state, name));
+        if let Some(dir) = worker
+            && let Some(mut w) =
+                solo::Worker::read(&dir).map_err(|e| format!("reading worker: {e}"))?
+        {
+            // Another agent cannot resume this one's session.
+            if w.agent != agent {
+                w.session = None;
+            }
+            w.agent = agent.clone();
+            w.model = model.clone();
+            w.save(&dir).map_err(|e| format!("saving worker: {e}"))?;
+        }
+        self.emit(
+            m,
+            Event::ModelSwitched {
+                mission: m,
+                task: Some(task),
+                agent,
+                model,
+            },
+        );
+        Ok(())
+    }
+
     fn next_id(&self) -> Result<MissionId, String> {
         if self.next_mission > MissionId::MAX {
             return Err("mission id space exhausted".into());
@@ -1292,6 +1527,8 @@ impl Actor {
                 isolate,
                 workspace,
                 origin,
+                agent,
+                model,
             } => {
                 if isolate {
                     return Err("isolate is not supported yet".into());
@@ -1305,6 +1542,12 @@ impl Actor {
                         MAX_TITLE / 1024
                     ));
                 }
+                // Chosen up front: every role of the mission runs on this pair.
+                let chosen = match (agent.as_deref(), model.as_deref()) {
+                    (None, None) => None,
+                    (None, Some(_)) => return Err("--model needs --agent".into()),
+                    (Some(a), m) => Some(self.pair_ok(a, m.unwrap_or(""))?),
+                };
                 let wi = workspace.map(|w| self.ws_idx(w)).transpose()?;
                 let cwd = match (cwd, wi) {
                     (Some(c), _) => c,
@@ -1338,6 +1581,17 @@ impl Actor {
                         origin: origin.filter(|o| sessions::valid_id(o)),
                     },
                 );
+                if let Some((agent, model)) = chosen {
+                    self.emit(
+                        id,
+                        Event::ModelSwitched {
+                            mission: id,
+                            task: None,
+                            agent,
+                            model,
+                        },
+                    );
+                }
                 // A mission the lead creates during its turn is attached to its reply.
                 if let Some(k) = wi
                     && let Some(t) = self.workspaces[k].turn.as_mut()
@@ -1457,17 +1711,25 @@ impl Actor {
                 self.pump().await;
                 Ok(ok())
             }
-            Req::Retry { task } => {
+            Req::Retry { task, agent, model } => {
                 let t = self.task(task)?;
                 let mi = self.live(task.mission())?;
                 mi.check_retry(task)
                     .map_err(|e| format!("cannot retry task {task}: {e}"))?;
+                let switch = if agent.is_some() || model.is_some() {
+                    Some(self.resolve_switch(task, agent.as_deref(), model.as_deref())?)
+                } else {
+                    None
+                };
                 // A still-running attempt is stopped; its late result is then ignored.
                 let old = t.session.filter(|_| !t.status.is_finished());
                 if let Some(s) = old
                     && let Err(e) = self.backend.stop(s).await
                 {
                     self.warn(format!("stopping session {s}: {e}"));
+                }
+                if let Some((agent, model)) = switch {
+                    self.switch_model(task, agent, model)?;
                 }
                 self.inputs.push_back((task.mission(), Input::Retry(task)));
                 self.pump().await;
@@ -2349,6 +2611,8 @@ mod tests {
             nudged: None,
             stalled: false,
             dead: None,
+            carry: Vec::new(),
+            limited: false,
         });
         task
     }
@@ -2507,6 +2771,8 @@ mod tests {
             isolate: false,
             workspace: None,
             origin: origin.map(Into::into),
+            agent: None,
+            model: None,
         };
         actor.handle(create(Some("omp-1"))).await.unwrap();
         actor.handle(create(None)).await.unwrap();

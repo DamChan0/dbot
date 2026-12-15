@@ -1,6 +1,6 @@
 //! AI usage limits from `omp usage -j`, mapped to a flat list for the GUI.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Seconds a fetched result is served from the daemon's cache.
@@ -8,7 +8,7 @@ pub const CACHE_SECS: u64 = 120;
 /// Longest the usage command may run.
 pub const FETCH_TIMEOUT_SECS: u64 = 30;
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub provider: String,
     pub id: String,

@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    BackendKind, MissionId, MissionKind, Phase, Role, SessionId, Solo, TaskId, WorkerResult, WsId,
+    BackendKind, MissionId, MissionKind, Phase, Role, SessionId, Solo, TaskId, UsageLimit,
+    WorkerResult, WsId,
 };
 
 /// Append-only mission log entry. Replaying a mission's events rebuilds its state.
@@ -89,6 +90,23 @@ pub enum Event {
     Archived {
         mission: MissionId,
         finished: u64,
+    },
+    /// The worker hit its provider's usage or rate limit. Recorded just before the task
+    /// is blocked; `limit` lists alternatives with headroom.
+    UsageLimit {
+        task: TaskId,
+        limit: Box<UsageLimit>,
+    },
+    /// The mission uses `agent`/`model` for every task it starts from now on (a solo run:
+    /// for its next attempt). `task` is the retried task that asked for it, none when
+    /// chosen at creation.
+    ModelSwitched {
+        mission: MissionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<TaskId>,
+        agent: Box<str>,
+        /// Empty = the agent's default model.
+        model: Box<str>,
     },
 }
 
@@ -203,6 +221,30 @@ mod tests {
             Event::TaskRetried {
                 task: t,
                 reason: Some("worker exited without result.json".into()),
+            },
+            Event::UsageLimit {
+                task: t,
+                limit: Box::new(UsageLimit {
+                    provider: "openai-codex".into(),
+                    agent: "omp".into(),
+                    model: "".into(),
+                    resets: Some("in 3h".into()),
+                    line: "x".into(),
+                    alternatives: vec![crate::Alternative {
+                        agent: "omp".into(),
+                        model: "anthropic/claude-sonnet-5-5".into(),
+                        provider: "anthropic".into(),
+                        used: 12.5,
+                        resets_at: Some(1),
+                        command: "dbot retry 3 --agent omp".into(),
+                    }],
+                }),
+            },
+            Event::ModelSwitched {
+                mission: m,
+                task: Some(t),
+                agent: "omp".into(),
+                model: "m".into(),
             },
         ];
         for ev in all {

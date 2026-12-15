@@ -7,7 +7,7 @@ use smallvec::SmallVec;
 use crate::sched::{normalize_slices, ready};
 use crate::{
     BackendKind, Event, MissionId, MissionKind, Phase, ResultStatus, Role, SessionId, Slice, Solo,
-    TaskId, TaskStatus, WorkerResult, WsId,
+    TaskId, TaskStatus, UsageLimit, WorkerResult, WsId,
 };
 
 #[path = "todos.rs"]
@@ -70,6 +70,14 @@ pub struct TaskInfo {
     pub handle: Option<Box<str>>,
     /// herdr-core terminal name (`hc attach <it>`); null on other backends.
     pub terminal: Option<Box<str>>,
+    /// Agent and model this task runs on; none = the configured default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<Box<str>>,
+    /// Set while the task is blocked on a usage limit: what to retry with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_limit: Option<Box<UsageLimit>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -114,6 +122,12 @@ pub struct Mission {
     /// Consecutive plans without usable slices (empty or cyclic).
     #[serde(skip)]
     bad_plans: u8,
+    /// Agent and model every task of this mission runs on (`dbot mission create --agent`,
+    /// or a switch when retrying a task); none = the configured defaults per role.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<Box<str>>,
     /// When the mission finished (unix ms); set by the engine, cleared if it runs again.
     pub finished: Option<u64>,
     /// Moved to history: read-only.
@@ -148,6 +162,8 @@ impl Mission {
             scratch: SmallVec::new(),
             rejection: None,
             bad_plans: 0,
+            agent: None,
+            model: None,
             finished: None,
             archived: false,
         }
@@ -505,6 +521,9 @@ impl Mission {
                     reason: None,
                     handle: None,
                     terminal: None,
+                    agent: self.agent.clone(),
+                    model: self.model.clone(),
+                    usage_limit: None,
                 });
                 if let (Role::Impl, Some(s)) = (role, slice)
                     && let Some(st) = self.slice_started.get_mut(*s as usize)
@@ -599,6 +618,7 @@ impl Mission {
                 };
                 t.status = TaskStatus::Retried;
                 t.ask = None;
+                t.usage_limit = None;
                 t.reason.clone_from(reason);
                 if let (Role::Impl, Some(s)) = (t.role, t.slice) {
                     let s = s as usize;
@@ -624,6 +644,28 @@ impl Mission {
                 }
             }
             Event::TodosChanged { .. } => {}
+            Event::UsageLimit { task, limit } => {
+                if let Some(t) = self.task_mut(*task) {
+                    t.usage_limit = Some(limit.clone());
+                }
+            }
+            Event::ModelSwitched { agent, model, .. } => {
+                self.agent = Some(agent.clone());
+                self.model = Some(model.clone());
+                if let Some(solo) = &mut self.solo {
+                    solo.agent.clone_from(agent);
+                    solo.model.clone_from(model);
+                }
+                // Tasks waiting to start run on the new choice too.
+                for t in self
+                    .tasks
+                    .iter_mut()
+                    .filter(|t| t.status == TaskStatus::Queued)
+                {
+                    t.agent = Some(agent.clone());
+                    t.model = Some(model.clone());
+                }
+            }
             Event::Archived { finished, .. } => {
                 self.finished = Some(*finished);
                 self.archived = true;

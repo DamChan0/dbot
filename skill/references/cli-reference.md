@@ -174,15 +174,17 @@ Options:
 ## `dbot retry --help`
 
 ```text
-Run a failed, blocked or stuck task again (a blocked mission resumes)
+Run a failed, blocked or stuck task again (a blocked mission resumes). After a usage limit, switch with --agent/--model: the mission (or a named worker) keeps it
 
-Usage: dbot retry <TASK>
+Usage: dbot retry [OPTIONS] <TASK>
 
 Arguments:
   <TASK>  
 
 Options:
-  -h, --help  Print help
+      --agent <AGENT>  
+      --model <MODEL>  Model for the agent; without --agent it stays on the task's agent
+  -h, --help           Print help
 ```
 
 ## `dbot answer --help`
@@ -399,6 +401,8 @@ Arguments:
 Options:
       --cwd <CWD>              Working directory for the workers (default: the workspace's, else the current one)
       --workspace <WORKSPACE>  Workspace id (w0); default: $DBOT_WORKSPACE
+      --agent <AGENT>          Run every role of the mission on this agent (omp, claude, codex) instead of the configured ones; no automatic switching happens afterwards
+      --model <MODEL>          Model for that agent (default: its own); needs --agent
   -h, --help                   Print help
 ```
 

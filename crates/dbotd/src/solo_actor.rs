@@ -12,6 +12,9 @@ struct Settled {
     id: MissionId,
     cancelled: bool,
     result: WorkerResult,
+    /// Set when the run stopped on a usage limit: what to retry with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    usage_limit: Option<Box<dbot_core::UsageLimit>>,
 }
 
 impl Settled {
@@ -56,6 +59,7 @@ impl Settled {
             id: m.id,
             cancelled: m.cancelled,
             result,
+            usage_limit: m.tasks.last().and_then(|t| t.usage_limit.clone()),
         }
     }
 }

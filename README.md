@@ -177,6 +177,7 @@ All keys are optional in `$XDG_CONFIG_HOME/dbot/config.toml` (default `~/.config
 | `lead_timeout_secs` | `600` | Kill the lead turn after this many seconds. |
 | `lead_cmd` | Unset | Override the workspace lead; receives the chat message as its last argument. |
 | `usage_cmd` | `["omp", "usage", "-j"]` | Command for provider usage JSON. |
+| `[[fallbacks]]` | omp sonnet-5-5, claude, omp gpt-6.2-sol, codex | `agent`, `model`, `provider` candidates offered when a worker hits a usage limit (kept when under 90% used). Dbot blocks the task at once with `usage_limit` and the alternatives; run `dbot retry TASK --agent A --model M` to switch (a solo worker and the rest of the mission keep it). `dbot mission create --agent A --model M` chooses up front. Nothing switches automatically. |
 | `models_cmd` | `["omp", "models", "--json"]` | Command for the GUI's model list. |
 | `routing.simple`, `routing.moderate`, `routing.complex` | Unset | Model per `--difficulty`; explicit `--model` wins. |
 | `agents.<name>.cmd` | Built-ins below; empty for a new agent | Worker argv; Dbot appends an instruction to read the task prompt. |

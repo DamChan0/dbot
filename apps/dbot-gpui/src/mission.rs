@@ -41,6 +41,8 @@ pub struct TaskView {
     pub reason: Option<Box<str>>,
     pub ask: Option<Box<str>>,
     pub result: Option<WorkerResult>,
+    #[serde(default)]
+    pub usage_limit: Option<dbot_core::UsageLimit>,
 }
 
 #[derive(Deserialize)]
@@ -134,6 +136,7 @@ pub fn apply(
             reason: None,
             ask: None,
             result: None,
+            usage_limit: None,
         }),
         Event::Cancelled { .. } => {
             m.cancelled = true;
@@ -182,6 +185,12 @@ pub fn apply(
                 t.status = TaskStatus::Retried;
                 t.reason = reason;
                 t.ask = None;
+                t.usage_limit = None;
+            }
+        }
+        Event::UsageLimit { task, limit } => {
+            if let Some(t) = m.task_mut(task) {
+                t.usage_limit = Some(*limit);
             }
         }
         Event::AskRaised { task, question } => {

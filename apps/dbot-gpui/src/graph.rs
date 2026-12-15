@@ -218,7 +218,11 @@ pub fn render(
                                                         .on_click(cx.listener(
                                                             move |v, _, _, cx| {
                                                                 v.operation(
-                                                                    Operation::Retry { task },
+                                                                    Operation::Retry {
+                                                                        task,
+                                                                        agent: None,
+                                                                        model: None,
+                                                                    },
                                                                     cx,
                                                                     |_, _, _| {},
                                                                 )
@@ -227,6 +231,51 @@ pub fn render(
                                                 )
                                             },
                                         )
+                                        .when(!archived && t.usage_limit.is_some(), |p| {
+                                            let limit = t.usage_limit.as_ref().unwrap();
+                                            p.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(ACCENT))
+                                                    .child("모델 바꿔 재시도"),
+                                            )
+                                            .children(
+                                                limit.alternatives.iter().enumerate().map(
+                                                    |(i, a)| {
+                                                        let (agent, model) = (
+                                                            a.agent.to_string(),
+                                                            a.model.to_string(),
+                                                        );
+                                                        let model =
+                                                            (!model.is_empty()).then_some(model);
+                                                        div()
+                                                            .id(("alt", task.0 as usize * 16 + i))
+                                                            .text_xs()
+                                                            .cursor_pointer()
+                                                            .text_color(rgb(ACCENT))
+                                                            .child(format!(
+                                                                "{} {} · {:.0}%",
+                                                                a.agent, a.model, a.used
+                                                            ))
+                                                            .on_click(cx.listener(
+                                                                move |v, _, _, cx| {
+                                                                    v.operation(
+                                                                        Operation::Retry {
+                                                                            task,
+                                                                            agent: Some(
+                                                                                agent.clone(),
+                                                                            ),
+                                                                            model: model.clone(),
+                                                                        },
+                                                                        cx,
+                                                                        |_, _, _| {},
+                                                                    )
+                                                                },
+                                                            ))
+                                                    },
+                                                ),
+                                            )
+                                        })
                                         .into_any_element()
                                 })
                                 .collect::<Vec<_>>(),

@@ -92,8 +92,16 @@ enum Cmd {
         /// What to change; the next planner prompt includes it.
         reason: Option<String>,
     },
-    /// Run a failed, blocked or stuck task again (a blocked mission resumes).
-    Retry { task: u32 },
+    /// Run a failed, blocked or stuck task again (a blocked mission resumes). After a
+    /// usage limit, switch with --agent/--model: the mission (or a named worker) keeps it.
+    Retry {
+        task: u32,
+        #[arg(long)]
+        agent: Option<String>,
+        /// Model for the agent; without --agent it stays on the task's agent.
+        #[arg(long)]
+        model: Option<String>,
+    },
     /// Answer a worker's question.
     Answer {
         task: u32,
@@ -170,6 +178,13 @@ enum MissionCmd {
         /// Workspace id (w0); default: $DBOT_WORKSPACE.
         #[arg(long)]
         workspace: Option<String>,
+        /// Run every role of the mission on this agent (omp, claude, codex) instead of the
+        /// configured ones; no automatic switching happens afterwards.
+        #[arg(long)]
+        agent: Option<String>,
+        /// Model for that agent (default: its own); needs --agent.
+        #[arg(long, requires = "agent")]
+        model: Option<String>,
         /// Not supported yet; refused.
         #[arg(long, hide = true)]
         isolate: bool,
@@ -243,6 +258,8 @@ fn main() -> ExitCode {
                     title,
                     cwd,
                     workspace,
+                    agent,
+                    model,
                     isolate,
                 },
         } => {
@@ -259,7 +276,7 @@ fn main() -> ExitCode {
                 },
             };
             json!({"op": "create", "title": title, "cwd": cwd, "workspace": workspace,
-                "origin": session::origin()})
+                "origin": session::origin(), "agent": agent, "model": model})
         }
         Cmd::Ws { cmd } => return ws(&paths, cmd),
         Cmd::Watch { mission, interval } => {
@@ -317,7 +334,9 @@ fn main() -> ExitCode {
         Cmd::Reject { mission, reason } => {
             json!({"op": "reject", "mission": mission, "reason": reason.unwrap_or_default()})
         }
-        Cmd::Retry { task } => json!({"op": "retry", "task": task}),
+        Cmd::Retry { task, agent, model } => {
+            json!({"op": "retry", "task": task, "agent": agent, "model": model})
+        }
         Cmd::Answer { task, text, force } => {
             json!({"op": "answer", "task": task, "text": text, "force": force})
         }
@@ -555,15 +574,63 @@ fn call(paths: &Paths, req: &Value) -> Result<Value, String> {
     Ok(v)
 }
 
-fn print_usage(v: &Value) {
-    let now = SystemTime::now()
+fn now_ms() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn resets_in(at_ms: u64) -> String {
+    let mins = at_ms.saturating_sub(now_ms()) / 60_000;
+    format!("resets in {}h{:02}m", mins / 60, mins % 60)
+}
+
+/// What to tell the user about a task blocked on a usage limit: the limit, then the
+/// other agent/model pairs with headroom (best first) and the command for each. Empty
+/// when `limit` is not a usage limit.
+pub(crate) fn guide_lines(limit: &Value) -> Vec<String> {
+    if !limit.is_object() {
+        return Vec::new();
+    }
+    let s = |k: &str| limit[k].as_str().unwrap_or("");
+    let mut out = vec![format!(
+        "usage limit: {} {}{}",
+        if s("provider").is_empty() {
+            "?"
+        } else {
+            s("provider")
+        },
+        if s("model").is_empty() {
+            s("agent")
+        } else {
+            s("model")
+        },
+        limit["resets"]
+            .as_str()
+            .map_or(String::new(), |r| format!(" (resets {r})")),
+    )];
+    let alts = limit["alternatives"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    if alts.is_empty() {
+        out.push("no other agent/model has headroom now; retry after the reset".into());
+    } else {
+        out.push("retry with another model (below 90% used, best first):".into());
+    }
+    for a in alts {
+        out.push(format!(
+            "  {:>5.1}%  {}  {}",
+            a["used"].as_f64().unwrap_or(0.0),
+            a["resets_at"].as_u64().map_or(String::new(), resets_in),
+            a["command"].as_str().unwrap_or(""),
+        ));
+    }
+    out
+}
+
+fn print_usage(v: &Value) {
     for i in v["items"].as_array().into_iter().flatten() {
-        let reset = i["resets_at"].as_u64().map_or(String::new(), |t| {
-            let mins = t.saturating_sub(now) / 60_000;
-            format!("resets in {}h{:02}m", mins / 60, mins % 60)
-        });
+        let reset = i["resets_at"].as_u64().map_or(String::new(), resets_in);
         println!(
             "{:<14} {:<24} {:>5.1}%  {reset}  {}",
             i["provider"].as_str().unwrap_or(""),
@@ -729,6 +796,9 @@ fn print_status(v: &Value, paths: &Paths) {
             );
             if let Some(q) = t["ask"].as_str() {
                 println!("      asks: {q}  (dbot answer {} \"...\")", t["id"]);
+            }
+            for l in guide_lines(&t["usage_limit"]) {
+                println!("      {l}");
             }
             let status = s(&t["status"]);
             if ["stalled", "blocked", "failed", "retried"].contains(&status.as_str())

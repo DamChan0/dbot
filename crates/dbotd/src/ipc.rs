@@ -57,6 +57,10 @@ pub enum Req {
         workspace: Option<WsId>,
         /// The agent session this mission was started from (`DBOT_ORIGIN_SESSION`).
         origin: Option<Box<str>>,
+        /// Every role of the mission runs on this agent (and `model`) instead of the
+        /// configured defaults.
+        agent: Option<Box<str>>,
+        model: Option<Box<str>>,
     },
     Run(RunRequest),
     Wait {
@@ -162,6 +166,9 @@ pub enum Req {
     /// Run a failed, blocked or stuck task again.
     Retry {
         task: TaskId,
+        /// Switch the task's mission to this agent (and its model) first.
+        agent: Option<Box<str>>,
+        model: Option<Box<str>>,
     },
     Answer {
         task: TaskId,

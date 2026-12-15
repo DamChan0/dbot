@@ -156,6 +156,10 @@ pub enum Operation {
     },
     Retry {
         task: TaskId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     Answer {
         task: TaskId,

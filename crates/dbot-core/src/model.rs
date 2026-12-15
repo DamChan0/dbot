@@ -164,6 +164,78 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// Another agent/model pair with headroom, offered when a worker hit a usage limit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Alternative {
+    pub agent: Box<str>,
+    /// Empty = the agent's default model.
+    pub model: Box<str>,
+    pub provider: Box<str>,
+    /// Percent used in the provider's most used window (same data as `dbot usage`).
+    pub used: f64,
+    /// Unix ms when that window resets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<u64>,
+    /// The exact command that retries the task on this pair.
+    pub command: Box<str>,
+}
+
+/// Why a worker stopped: its provider's usage or rate limit. Alternatives are best first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UsageLimit {
+    /// Empty when the output did not say.
+    pub provider: Box<str>,
+    pub agent: Box<str>,
+    /// Empty = the agent's default model.
+    pub model: Box<str>,
+    /// The reset time as the agent printed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets: Option<Box<str>>,
+    /// The output line that matched.
+    pub line: Box<str>,
+    #[serde(default)]
+    pub alternatives: Vec<Alternative>,
+}
+
+impl UsageLimit {
+    /// One line: what hit the limit, and when it lifts if the agent said.
+    pub fn summary(&self) -> String {
+        format!(
+            "usage_limit: {} {}{}",
+            if self.provider.is_empty() {
+                "?"
+            } else {
+                &self.provider
+            },
+            if self.model.is_empty() {
+                &self.agent
+            } else {
+                &self.model
+            },
+            self.resets
+                .as_deref()
+                .map_or(String::new(), |r| format!(" (resets {r})")),
+        )
+    }
+
+    /// The blocked result of the task: the summary, and each alternative's retry command
+    /// as a blocker, best first.
+    pub fn result(&self) -> WorkerResult {
+        let mut r = WorkerResult::failed(self.summary());
+        r.status = ResultStatus::Blocked;
+        r.blockers = self
+            .alternatives
+            .iter()
+            .map(|a| format!("{:.0}% used: {}", a.used, a.command).into())
+            .collect();
+        if r.blockers.is_empty() {
+            r.blockers
+                .push("no other agent/model has headroom now; retry after the reset".into());
+        }
+        r
+    }
+}
+
 impl WorkerResult {
     pub fn failed(summary: impl Into<Box<str>>) -> Self {
         WorkerResult {

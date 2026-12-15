@@ -6,11 +6,22 @@
 #   DBOT_FAKE_SLICES    slices the planner reports (default 2; files a.txt, b.txt, f2.txt, ...)
 #   DBOT_FAKE_WAIT_INBOX  planner waits for this many inbox messages, copies their files (needs jq)
 #   DBOT_FAKE_MODE      crash: print a line, exit 3 without result.json;
+#                       limit: while DBOT_MODEL is empty, print a captured usage-limit line and
+#                       stall (a retry with --model finishes normally, writes $DBOT_TASK_DIR/model.txt);
 #                       silent: no output, append typed lines to $DBOT_TASK_DIR/typed, never finish
 set -eu
 dir=${DBOT_TASK_DIR:?}
 round=${DBOT_ROUND:-0}
 echo "fake $DBOT_ROLE task ${DBOT_TASK:-?} round $round slice ${DBOT_SLICE:-}"
+# The model this worker was started with (empty = the agent's default).
+printf '%s\n' "${DBOT_MODEL:-}" > "$dir/model.txt"
+[ -z "${DBOT_MODEL:-}" ] || echo "fake model ${DBOT_MODEL}"
+if [ "${DBOT_FAKE_MODE:-}" = limit ] && [ -z "${DBOT_MODEL:-}" ]; then
+    # A line a real agent printed when its provider's usage limit was reached, then no result.
+    echo "Codex error event: The usage limit has been reached (code=usage_limit_reached)"
+    sleep 3600
+    exit 0
+fi
 sleep "${DBOT_FAKE_DELAY:-1}"
 case ${DBOT_FAKE_MODE:-} in
 crash)

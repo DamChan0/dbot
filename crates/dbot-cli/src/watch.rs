@@ -308,6 +308,12 @@ impl Board<'_> {
                         target: None,
                     });
                 }
+                for l in crate::guide_lines(&t["usage_limit"]) {
+                    self.rows.push(Row {
+                        text: format!("            \x1b[33m{l}{NORMAL}"),
+                        target: None,
+                    });
+                }
                 if let Some(ti) = t["id"].as_u64() {
                     for l in tail_lines(self.paths, id, ti, 3) {
                         self.rows.push(Row {

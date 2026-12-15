@@ -6,6 +6,7 @@ pub mod config;
 mod inbox;
 pub mod ipc;
 pub mod lead;
+pub mod limit;
 pub mod models;
 pub mod paths;
 pub mod prompt;

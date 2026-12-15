@@ -283,6 +283,7 @@ export default class Dbot extends View {
         .child(this.button(t, "cancel", "Cancel…", (cx) => this.begin(cx, "cancel", m.id), t.blocked))
         .children(tasks.flatMap((task, i) => [
           ...(retryable(task, i) ? [this.button(t, `retry-${task.id}`, `Retry #${task.id}`, (cx) => this.act(cx, "retry", task.id))] : []),
+          ...(retryable(task, i) && task.usage_limit ? [this.button(t, `switch-${task.id}`, `모델 바꿔 재시도 #${task.id}`, (cx) => this.begin(cx, "switch", task.id), t.accent)] : []),
           ...(task.ask ? [this.button(t, `answer-${task.id}`, `Answer #${task.id}…`, (cx) => this.begin(cx, "answer", task.id), t.accent)] : []),
         ])));
   }
@@ -290,6 +291,7 @@ export default class Dbot extends View {
   editor(t, m) {
     const { command, id } = this.edit;
     const task = m.tasks?.find((task) => task.id === id);
+    if (command === "switch") return this.switcher(t, task);
     const title = { reject: "Send the plan back", answer: task?.ask, cancel: "Stop all workers in this mission?" }[command];
     return v_flex().p(8).gap(6).rounded(6).bg(t.raised)
       .child(div().child(title ?? "Question no longer pending"))
@@ -303,6 +305,22 @@ export default class Dbot extends View {
           cx.notify();
         }, t.accent))
         .child(this.button(t, "dismiss-action", "Back", (cx) => { this.clearEdit(); cx.notify(); })));
+  }
+
+  // Usage limit hit: pick another agent/model (same list as `dbot usage`, best first) and retry on it.
+  switcher(t, task) {
+    const limit = task?.usage_limit;
+    const alts = limit?.alternatives ?? [];
+    const left = (ms) => (ms ? ` · resets ${finishedAt(ms)}` : "");
+    return v_flex().p(8).gap(6).rounded(6).bg(t.raised)
+      .child(div().child(limit ? `${limit.provider} usage limit hit (${limit.model || limit.agent})${limit.resets ? `, resets ${limit.resets}` : ""}` : "No usage limit on this task"))
+      .when(limit && !alts.length, (d) => d.child(div().text_color(t.muted).child("No other agent/model has headroom now; retry after the reset.")))
+      .children(alts.map((a, i) => this.button(t, `alt-${task.id}-${i}`, `${a.agent}${a.model ? ` ${a.model}` : ""} · ${Math.round(a.used)}% used${left(a.resets_at)}`, (cx) => {
+        this.clearEdit();
+        this.act(cx, "retry", task.id, "--agent", a.agent, ...(a.model ? ["--model", a.model] : []));
+        cx.notify();
+      }, t.accent)))
+      .child(h_flex().gap(6).child(this.button(t, "dismiss-action", "Back", (cx) => { this.clearEdit(); cx.notify(); })));
   }
 
   checklist(t, m) {

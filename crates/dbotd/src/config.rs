@@ -99,6 +99,9 @@ pub struct Config {
     /// Prints the model list JSON (`omp models --json`).
     pub models_cmd: Vec<Box<str>>,
     pub routing: Routing,
+    /// Agent/model pairs offered when a worker hits a usage limit (checked against
+    /// `dbot usage`; `[[fallbacks]]` replaces the list).
+    pub fallbacks: Vec<Fallback>,
     #[serde(deserialize_with = "agents")]
     pub agents: Vec<Agent>,
 }
@@ -124,6 +127,7 @@ impl Default for Config {
             usage_cmd: argv(&["omp", "usage", "-j"]),
             models_cmd: argv(&["omp", "models", "--json"]),
             routing: Routing::default(),
+            fallbacks: default_fallbacks(),
             agents: default_agents(),
         }
     }
@@ -131,6 +135,31 @@ impl Default for Config {
 
 fn argv(cmd: &[&str]) -> Vec<Box<str>> {
     cmd.iter().map(|&s| s.into()).collect()
+}
+
+/// A pair `dbot retry --agent --model` can switch to; `provider` is the id the pair
+/// bills against in `dbot usage`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fallback {
+    pub agent: Box<str>,
+    #[serde(default)]
+    pub model: Box<str>,
+    pub provider: Box<str>,
+}
+
+fn default_fallbacks() -> Vec<Fallback> {
+    let f = |agent: &str, model: &str, provider: &str| Fallback {
+        agent: agent.into(),
+        model: model.into(),
+        provider: provider.into(),
+    };
+    vec![
+        f("omp", "anthropic/claude-sonnet-5-5", "anthropic"),
+        f("claude", "", "anthropic"),
+        f("omp", "openai-codex/gpt-6.2-sol", "openai-codex"),
+        f("codex", "", "openai-codex"),
+    ]
 }
 
 fn default_agents() -> Vec<Agent> {
