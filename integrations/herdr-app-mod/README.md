@@ -7,6 +7,7 @@ Finished missions (done, failed, cancelled) show a **×** that moves them to **�
 - The panel subscribes to the Dbot engine. It never starts the engine just to watch it; use **Start engine** or **Reconnect** if disconnected.
 - The mission header offers **Approve plan**, **Reject**, **Retry**, **Cancel**, and **Answer** when applicable. Plan rejection accepts a reason; cancellation asks for confirmation.
 - In **Log / Errors**, click a task to expand its output. The ↗ button focuses a live Herdr terminal, or opens a peek when it has no pane.
+- Clicking a mission's name (in the list or the detail header) switches Herdr to the terminal of the agent session that started it. The terminal is matched exactly by its own label, e.g. omp's `omp.session_file` ending in `_<session id>.jsonl`, whether or not Herdr recognises the program as an agent. Title and folder are never used to guess. If the mission has no origin session, the session ended, or no or several live terminals carry that label, nothing is focused: a warning toast says why and the mission detail opens instead. Clicking anywhere else on the mission still opens its Graph.
 
 ## Install
 
