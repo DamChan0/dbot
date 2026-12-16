@@ -196,7 +196,7 @@ Built-in worker commands are slim, so each worker starts with a small context: `
 
 ### Slim worker and opt-ins
 
-Workers get no user context files, skills, rules, extensions or MCP servers, which cuts the first request from about 23.7k to 12.9k tokens (omp) and from about 81k to 22k (claude); see `~/work-notes/dbot/results/worker-context.md` for the measurements. A task that needs one back opts in, repeatable, on `dbot run` and `dbot mission create`:
+In one coding task, slim defaults reduced first-request input from 23,745 to 12,900 tokens with omp and from 81,399 to 22,186 with Claude Code. Results vary by configuration. To enable specific MCP servers or skills, repeat `--mcp` or `--skill` on `dbot run` or `dbot mission create`:
 
 ```sh
 dbot run 'Query the board with hermes' --mcp hermes --skill dbot
