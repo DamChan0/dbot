@@ -14,9 +14,9 @@ state=${XDG_STATE_HOME:-$HOME/.local/state}
 unit=$config/systemd/user/dbotd.service
 icon=$data/icons/hicolor/128x128/apps/dbot.png
 desktop=$data/applications/dbot.desktop
-service=true gui=true uninstall=false purge=false prebuilt= yes=false service_set=false gui_set=false
+service=true gui=false uninstall=false purge=false prebuilt= yes=false service_set=false gui_set=false
 usage() {
-    printf 'Usage: %s [--yes] [--no-gui] [--no-service] [--prebuilt DIR | --uninstall [--purge]]\n' "$0" >&2
+    printf 'Usage: %s [--yes] [--gui] [--no-service] [--prebuilt DIR | --uninstall [--purge]]\n' "$0" >&2
     exit 2
 }
 while (($#)); do
@@ -24,7 +24,8 @@ while (($#)); do
     shift
     case $arg in
         --no-service) service=false service_set=true ;;
-        --no-gui) gui=false gui_set=true ;;
+        --gui) gui=true gui_set=true ;;
+        --no-gui) gui=false gui_set=true ;; # compatibility no-op: the desktop app is opt-in
         --yes | -y) yes=true ;;
         --uninstall) uninstall=true ;;
         --purge) purge=true ;;
@@ -61,11 +62,16 @@ ask() {
     read -r -p "$1 [Y/n] " reply || reply=n
     [[ ${reply,,} != n* ]]
 }
+ask_no() {
+    local reply
+    read -r -p "$1 [y/N] " reply || reply=n
+    [[ ${reply,,} == y* ]]
+}
 interactive=false
 if ! $yes && [[ -t 0 && -t 1 ]]; then interactive=true; fi
 if $interactive; then
     $service_set || ask 'Install and start the dbotd systemd user service?' || service=false
-    $gui_set || ask 'Install the desktop app (dbot-gui and its launcher entry)?' || gui=false
+    $gui_set || if ask_no 'Install the desktop app (dbot-gui and its launcher entry)?'; then gui=true; fi
 fi
 skill_args=()
 if ! $interactive; then skill_args=(--yes); fi

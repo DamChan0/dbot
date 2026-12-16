@@ -18,14 +18,19 @@ mkdir -p -- "$HOME/.agents" "$HOME/.claude" "$HOME/.omp/agent" "$HOME/.omp/profi
     "$HOME/.codex/skills" "$HOME/.pi/agent" "$HOME/.gemini" "$XDG_RUNTIME_DIR" "$HERDR_APP_HOME/mods"
 npx --yes "$package" --no-service
 bin=$HOME/.local/bin
-for name in dbot dbotd dbot-gui; do test -x "$bin/$name"; done
-for path in applications/dbot.desktop icons/hicolor/128x128/apps/dbot.png; do test -f "$XDG_DATA_HOME/$path"; done
+for name in dbot dbotd; do test -x "$bin/$name"; done
+test ! -e "$bin/dbot-gui"
+test ! -e "$XDG_DATA_HOME/applications/dbot.desktop"
+test ! -e "$XDG_DATA_HOME/icons/hicolor/128x128/apps/dbot.png"
 "$bin/dbot" skill status --json | jq -ce '
     select(.payload == "installed" and (.targets | all(
         if .id == "cursor" then .status == "skipped" else .status == "installed" end)) and
         .integrations[1].status == "installed" and
         (.integrations[0].status == "installed" or .integrations[0].status == "skipped")) |
     {payload, targets: [.targets[] | {harness, entry, status}], integrations: [.integrations[] | {id, status}]}'
+npx --yes "$package" --no-service --gui
+for name in dbot dbotd dbot-gui; do test -x "$bin/$name"; done
+for path in applications/dbot.desktop icons/hicolor/128x128/apps/dbot.png; do test -f "$XDG_DATA_HOME/$path"; done
 npx --yes "$package" --no-service --uninstall
 for name in dbot dbotd dbot-gui; do test ! -e "$bin/$name"; done
 test ! -e "$XDG_DATA_HOME/applications/dbot.desktop"
@@ -36,4 +41,4 @@ for agent in .agents .claude .codex .pi/agent .gemini; do test ! -L "$HOME/$agen
 for agent in .claude .omp/agent .omp/profiles/review/agent; do test ! -e "$HOME/$agent/commands/dbot.md"; done
 test ! -e "$HOME/.cursor"
 test ! -L "$HERDR_APP_HOME/mods/dbot"
-printf '%s\n' 'npm prebuilt install and uninstall: OK'
+printf '%s\n' 'npm prebuilt default (no GUI), --gui, and uninstall: OK'

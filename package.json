@@ -1,8 +1,8 @@
 {
   "name": "dbot",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
-  "description": "Install Dbot, its desktop app, and its agent skill",
+  "description": "Install Dbot, its agent skill, and optionally its desktop app",
   "bin": { "dbot-install": "npm/install.mjs" },
   "engines": { "node": ">=20" },
   "files": [

@@ -13,7 +13,7 @@ If you installed this skill by copying or linking `skill/`, run `dbot skill inst
 
 - **`run`** — one scoped task. Blocks for the result unless detached. Use separate runs for independent slices.
 - **`mission`** — an outcome that needs planning, approval, parallel implementation, and QA/rework.
-- **`chat`** — a conversation with a workspace lead (BOT), including asking it to create a mission. Use the desktop chat when you want to watch the graph or inspect workers.
+- **`chat`** — a conversation with a workspace lead (BOT), including asking it to create a mission. The skill and CLI work without the desktop app, which is an opt-in install (`npx github:DamChan0/dbot --gui` or the AppImage); with it, use the desktop chat to watch the graph or inspect workers.
 
 Before heavy work, check usage and choose an `--agent` and `--model` with headroom. Use explicit model selection if the CLI's default or configured difficulty route will not do.
 

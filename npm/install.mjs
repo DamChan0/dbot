@@ -15,8 +15,8 @@ const repo = 'DamChan0/dbot';
 const api = `https://api.github.com/repos/${repo}/releases`;
 const archiveName = `dbot-${version}-linux-x64.tar.gz`;
 const tag = `v${version}`;
-const installFlags = ['--yes', '--no-gui', '--no-service', '--uninstall', '--purge'];
-const usage = 'Usage: dbot-install [--yes] [--no-gui] [--no-service] [--from-source | --uninstall [--purge]]';
+const installFlags = ['--yes', '--gui', '--no-gui', '--no-service', '--uninstall', '--purge'];
+const usage = 'Usage: dbot-install [--yes] [--gui] [--no-service] [--from-source | --uninstall [--purge]]';
 
 function run(command, args, stdio = 'inherit') {
   const child = spawnSync(command, args, { stdio });
@@ -107,7 +107,7 @@ async function install(args) {
       const downloads = local ? resolve(local) : work;
       const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
       const name = local ? archiveName : await publicRelease(downloads, token);
-      await extract(downloads, name, output, !flags.includes('--no-gui'));
+      await extract(downloads, name, output, flags.includes('--gui'));
     } catch (error) {
       console.error(`Prebuilt Dbot unavailable (${error.message}); building from source.`);
       run('bash', [script, ...flags]);
