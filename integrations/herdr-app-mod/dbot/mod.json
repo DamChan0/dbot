@@ -2,5 +2,11 @@
   "place": "right",
   "size": 360,
   "title": "Dbot",
-  "palette": [{ "title": "Dbot missions", "command": "mod.open", "args": { "name": "dbot" }, "words": "dbot missions workers" }]
+  "palette": [
+    { "title": "Dbot missions", "command": "mod.open", "args": { "name": "dbot" }, "words": "dbot missions workers" },
+    { "title": "Dbot 위치: 오른쪽 (터미널 옆)", "command": "dbot.place-right", "words": "dbot panel move position right 위치 패널" },
+    { "title": "Dbot 위치: 왼쪽 (터미널 옆)", "command": "dbot.place-left", "words": "dbot panel move position left 위치 패널" },
+    { "title": "Dbot 위치: 아래 (터미널 아래)", "command": "dbot.place-bottom", "words": "dbot panel move position bottom 위치 패널" },
+    { "title": "Dbot 위치: 사이드바", "command": "dbot.place-sidebar", "words": "dbot panel move position sidebar 위치 패널" }
+  ]
 }

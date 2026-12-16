@@ -1,6 +1,7 @@
 import { PathBuilder, View, div } from "gpui-kit";
 import { Input, InputState, v_flex, h_flex } from "gpui-base";
-import { exec, hc, run, theme, terminals, panes, notify, readTextFile, checking } from "herdr";
+import { exec, hc, run, theme, terminals, panes, notify, readTextFile, checking, layout, nextCommand } from "herdr";
+import { PLACES, move, where } from "./placement.js";
 
 const TROUBLE = new Set(["stalled", "blocked", "failed"]);
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)|\r/g;
@@ -147,7 +148,32 @@ export default class Dbot extends View {
     this.picking = false;
     this.models = null;
     this.listening = false;
-    if (!checking()) this.subscribe(cx);
+    this.placing = false;
+    if (!checking()) {
+      this.subscribe(cx);
+      this.listen(cx);
+      if (where(layout()) === "root") this.place(cx, "right", true); // first dock is full height over the top bar
+    }
+  }
+  // Palette entries `dbot.place-<right|left|bottom|sidebar>` (mod.json) arrive here.
+  listen(cx) {
+    this.commands = cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        const id = c.startsWith("place-") ? c.slice(6) : null;
+        if (PLACES.some((p) => p.id === id)) this.place(cx, id);
+      }
+    });
+  }
+  // Rewrites this layout's tree, so herdr-app saves it and the spot survives reloads and restarts.
+  place(cx, id, quiet = false) {
+    try {
+      run("layout.set", { layout: move(layout(), id) });
+    } catch (e) {
+      notify({ title: "Dbot 위치를 옮기지 못했어요", body: String(e?.message ?? e), level: quiet ? "warn" : "error" });
+    }
+    this.placing = false;
+    cx.notify();
   }
   subscribe(cx) {
     if (this.listening) return;
@@ -225,6 +251,7 @@ export default class Dbot extends View {
 
   close() {
     this.subscription?.cancel();
+    this.commands?.cancel();
     this.input?.release();
   }
 
@@ -419,8 +446,11 @@ export default class Dbot extends View {
     return v_flex().id("root").size_full().bg(t.chrome).text_color(t.foreground).text_size(12)
       .child(h_flex().h(34).px(10).gap(7).items_center().border_b(1).border_color(t.border)
         .child(div().flex_1().font_semibold().child("Dbot"))
+        .child(this.button(t, "place-toggle", "위치", (cx) => { this.placing = !this.placing; cx.notify(); }, this.placing ? t.accent : t.muted))
         .child(div().text_color(t.dim).child(this.data?.backend ?? ""))
         .child(div().size(7).rounded(4).bg(this.down ? t.blocked : this.data ? t.done : t.dim)))
+      .when(this.placing, (d) => d.child(h_flex().px(10).py(5).gap(5).flex_wrap().border_b(1).border_color(t.border).text_size(11)
+        .children(PLACES.map((p) => this.button(t, `place-${p.id}`, p.label, (cx) => this.place(cx, p.id), where(layout()) === p.id ? t.accent : t.muted)))))
       .when(Boolean(this.data?.reviewer), (d) => d.child(this.reviewer(t)))
       .when((this.data?.sessions ?? []).length > 0, (d) => d.child(v_flex().px(10).py(5).gap(2).border_b(1).border_color(t.border).text_size(11).text_color(t.muted)
         .children(this.data.sessions.map((s) => div().truncate().child(`dbot mode · ${s.harness} ${s.id.slice(0, 8)} · ${s.runs} active run${s.runs === 1 ? "" : "s"} · ${s.cwd}`)))))
