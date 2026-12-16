@@ -119,6 +119,7 @@ fn bundled_integrations_match_checkout_when_herdr_is_absent() {
         "herdr-app-mod/README.md",
         "herdr-app-mod/dbot/mod.json",
         "herdr-app-mod/dbot/main.js",
+        "herdr-app-mod/dbot/placement.js",
     ];
     assert_eq!(files(&root, &root).len(), reference.len() + 1);
     for name in reference {

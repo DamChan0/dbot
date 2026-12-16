@@ -31,6 +31,10 @@ const FILES: &[(&str, &str)] = &[
         "herdr-app-mod/dbot/main.js",
         include_str!("../../../../integrations/herdr-app-mod/dbot/main.js"),
     ),
+    (
+        "herdr-app-mod/dbot/placement.js",
+        include_str!("../../../../integrations/herdr-app-mod/dbot/placement.js"),
+    ),
 ];
 
 pub(super) struct Herdr {
