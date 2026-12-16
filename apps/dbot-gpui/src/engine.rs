@@ -54,6 +54,19 @@ pub struct Snapshot {
     pub history: Vec<MissionView>,
     #[serde(default)]
     pub sessions: Vec<SessionView>,
+    #[serde(default)]
+    pub reviewer: Option<Reviewer>,
+}
+
+/// The agent and model of the review roles; `agents` (only in a snapshot or a reply to
+/// setting it) lists what can be chosen. Empty model = the agent's default.
+#[derive(Clone, Default, Deserialize)]
+pub struct Reviewer {
+    pub agent: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub agents: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +97,9 @@ pub enum Notice {
     },
     Sessions {
         sessions: Vec<SessionView>,
+    },
+    Reviewer {
+        reviewer: Reviewer,
     },
 }
 
@@ -182,6 +198,10 @@ pub enum Operation {
     Models {
         refresh: bool,
     },
+    Reviewer {
+        agent: String,
+        model: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -206,6 +226,7 @@ pub struct Reply {
     pub bytes: Option<String>,
     #[serde(default)]
     pub models: Vec<Model>,
+    pub reviewer: Option<Reviewer>,
     #[serde(default)]
     pub items: Vec<Quota>,
 }

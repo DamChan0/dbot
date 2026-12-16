@@ -64,7 +64,10 @@ fn next(paths: &Paths, after: Option<u64>) -> io::Result<Option<(u64, String)>> 
         }
         if serde_json::from_str::<Value>(&line).is_ok_and(|v| {
             v.get("event").is_some()
-                || matches!(v["t"].as_str(), Some("MissionDeleted" | "Sessions"))
+                || matches!(
+                    v["t"].as_str(),
+                    Some("MissionDeleted" | "Sessions" | "Reviewer")
+                )
         }) {
             // Subscribe again to take an up-to-date snapshot. Do not wait on that
             // subscription, even when the event ended up not affecting the snapshot.

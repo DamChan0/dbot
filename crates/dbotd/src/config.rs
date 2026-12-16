@@ -89,7 +89,12 @@ pub struct Config {
     pub minute: Duration,
     pub plan_approval: bool,
     pub impl_agent: Box<str>,
+    /// Model for `impl_agent` on the planner, recon, impl and QA verify/UI roles; absent
+    /// = the harness default. A per-mission or retry pair wins (see `Config::model_for`).
+    pub impl_model: Option<Box<str>>,
     pub review_agent: Box<str>,
+    /// Model for `review_agent` on the review roles; absent = the harness default.
+    pub review_model: Option<Box<str>>,
     pub ring_bytes: usize,
     /// Seconds a lead turn may run before its process group is killed.
     pub lead_timeout_secs: u64,
@@ -123,7 +128,9 @@ impl Default for Config {
             minute: Duration::from_secs(60),
             plan_approval: true,
             impl_agent: "omp".into(),
+            impl_model: None,
             review_agent: "codex".into(),
+            review_model: None,
             ring_bytes: 65536,
             lead_timeout_secs: 600,
             lead_cmd: None,
@@ -264,11 +271,28 @@ impl Config {
 
     /// QA review defaults to a different model family than implementation.
     pub fn agent_for(&self, role: Role) -> &str {
-        if role == Role::QaReview {
+        if role.is_review() {
             &self.review_agent
         } else {
             &self.impl_agent
         }
+    }
+
+    /// The configured model of `role`'s agent; empty = the harness default. Applies when
+    /// no per-mission or retry pair picked the agent.
+    pub fn model_for(&self, role: Role) -> &str {
+        let model = if role.is_review() {
+            &self.review_model
+        } else {
+            &self.impl_model
+        };
+        model.as_deref().unwrap_or("")
+    }
+
+    /// The reviewer the next review task uses unless its mission overrides it.
+    pub fn set_reviewer(&mut self, agent: &str, model: &str) {
+        self.review_agent = agent.into();
+        self.review_model = Some(model).filter(|m| !m.is_empty()).map(Into::into);
     }
 
     /// The command `role` runs with: `oneshot_cmd` for every role but impl (only impl
@@ -314,6 +338,9 @@ impl Config {
                 return Err(format!("agent {name:?} has an empty cmd"));
             }
         }
+        for model in [&self.impl_model, &self.review_model].into_iter().flatten() {
+            model_ok(model)?;
+        }
         Ok(())
     }
 }
@@ -342,6 +369,86 @@ pub fn load(path: &Path, fake: bool) -> Result<Config, String> {
     cfg.validate()
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(cfg)
+}
+
+/// The model ends up in an agent's argv: no option injection, nothing a shell would split.
+pub fn model_ok(m: &str) -> Result<&str, String> {
+    let m = m.trim();
+    if m.len() > 100 || m.starts_with('-') || m.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(
+            "the model must be at most 100 bytes, without spaces, and not start with '-'".into(),
+        );
+    }
+    Ok(m)
+}
+
+/// Sets (or, with `None`, removes) a top-level key of a config file's text, keeping
+/// every other line, comment and table as written.
+fn set_key(text: &str, key: &str, value: Option<&str>) -> String {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    // Top-level keys end where the first table starts.
+    let top = lines
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .unwrap_or(lines.len());
+    let is_key = |l: &str| {
+        l.trim_start()
+            .strip_prefix(key)
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    };
+    let line = value.map(|v| {
+        let quoted = v.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("{key} = \"{quoted}\"\n")
+    });
+    let mut out = String::with_capacity(text.len() + 32);
+    let at = lines[..top].iter().position(|l| is_key(l));
+    match at {
+        Some(i) => {
+            out.extend(lines[..i].iter().copied());
+            out.extend(line.as_deref());
+            out.extend(lines[i + 1..].iter().copied());
+        }
+        None => {
+            let Some(line) = line else {
+                return text.to_owned();
+            };
+            // After the last statement before the first table (comments and blanks
+            // above a table stay with it).
+            let after = lines[..top]
+                .iter()
+                .rposition(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+                .map_or(0, |i| i + 1);
+            out.extend(lines[..after].iter().copied());
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&line);
+            out.extend(lines[after..].iter().copied());
+        }
+    }
+    out
+}
+
+/// Writes `review_agent`/`review_model` into the config file at `path` (created when
+/// missing), keeping the other keys and comments. An empty `model` removes the key.
+pub fn write_reviewer(path: &Path, agent: &str, model: &str) -> Result<(), String> {
+    let old = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let new = set_key(&old, "review_agent", Some(agent));
+    let new = set_key(&new, "review_model", Some(model).filter(|m| !m.is_empty()));
+    // Never leave the user a file the engine would refuse to start with.
+    toml::from_str::<Config>(&new).map_err(|e| format!("{}: {e}", path.display()))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, new)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -419,5 +526,57 @@ mod tests {
             let e = load(&p, false).unwrap_err();
             assert!(e.contains(needle), "{bad:?}: {e}");
         }
+    }
+
+    #[test]
+    fn model_precedes_by_role_and_validates() {
+        let c: Config = toml::from_str("impl_model = \"a\"\nreview_model = \"b\"\n").unwrap();
+        assert_eq!(c.model_for(Role::Impl), "a");
+        assert_eq!(c.model_for(Role::Planner), "a");
+        assert_eq!(c.model_for(Role::QaReview), "b");
+        assert_eq!(Config::default().model_for(Role::QaReview), "");
+        let mut c = c;
+        c.review_model = Some("-x".into());
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn write_reviewer_keeps_other_keys_and_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("dbot/config.toml");
+        write_reviewer(&p, "omp", "").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            "review_agent = \"omp\"\n"
+        );
+
+        let src = "# my config\nmax_workers = 2 # keep\nreview_agent = \"codex\"\n\n# agents\n[agents.omp]\ncmd = [\"omp\"]\n";
+        std::fs::write(&p, src).unwrap();
+        write_reviewer(&p, "omp", "anthropic/claude-sonnet-5-5").unwrap();
+        let got = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(
+            got,
+            "# my config\nmax_workers = 2 # keep\nreview_agent = \"omp\"\nreview_model = \"anthropic/claude-sonnet-5-5\"\n\n# agents\n[agents.omp]\ncmd = [\"omp\"]\n"
+        );
+        // A new agent drops the old model; the table and comments stay.
+        write_reviewer(&p, "claude", "").unwrap();
+        let got = std::fs::read_to_string(&p).unwrap();
+        assert_eq!(
+            got,
+            "# my config\nmax_workers = 2 # keep\nreview_agent = \"claude\"\n\n# agents\n[agents.omp]\ncmd = [\"omp\"]\n"
+        );
+        // Only a table in the file: the keys go above it.
+        std::fs::write(&p, "[routing]\nsimple = \"m\"\n").unwrap();
+        write_reviewer(&p, "omp", "m").unwrap();
+        let c = load(&p, false).unwrap();
+        assert_eq!(
+            (&*c.review_agent, c.review_model.as_deref()),
+            ("omp", Some("m"))
+        );
+        assert_eq!(c.routing.model(Difficulty::Simple), Some("m"));
+        // A file that would not parse is refused and left alone.
+        std::fs::write(&p, "max_workers = \n").unwrap();
+        assert!(write_reviewer(&p, "omp", "").is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "max_workers = \n");
     }
 }

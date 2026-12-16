@@ -56,6 +56,8 @@ fn drive(store: &mut Store, m: MissionId) -> Mission {
         origin: None,
         mcp: Vec::new(),
         skills: Vec::new(),
+        review_agent: None,
+        review_model: None,
     };
     mission.apply_event(&created);
     store.append(m, &created).unwrap();

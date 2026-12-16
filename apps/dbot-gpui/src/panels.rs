@@ -101,6 +101,31 @@ impl Dbot {
         });
     }
 
+    pub fn ensure_models(&mut self, cx: &mut Context<Self>) {
+        if self.connected && self.models.is_empty() {
+            self.operation(Operation::Models { refresh: false }, cx, |v, r, _| {
+                v.models = r.models
+            });
+        }
+    }
+
+    /// Keeps the agent list a notice or reply does not carry.
+    pub fn apply_reviewer(&mut self, mut reviewer: engine::Reviewer) {
+        if reviewer.agents.is_empty() {
+            reviewer.agents = self.reviewer.take().map(|r| r.agents).unwrap_or_default();
+        }
+        self.reviewer = Some(reviewer);
+    }
+
+    /// Saves the reviewer in the engine's config; running tasks keep theirs.
+    fn set_reviewer(&mut self, agent: String, model: String, cx: &mut Context<Self>) {
+        self.operation(Operation::Reviewer { agent, model }, cx, |v, r, _| {
+            if let Some(reviewer) = r.reviewer {
+                v.apply_reviewer(reviewer);
+            }
+        });
+    }
+
     pub fn engine_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("engine-panel")
@@ -162,6 +187,53 @@ impl Dbot {
                         .detach();
                     })),
                 )
+            })
+            .when_some(self.reviewer.as_ref(), |p, r| {
+                let models: Vec<String> = match r.agent.as_str() {
+                    "omp" => self.models.iter().map(|m| m.selector.clone()).collect(),
+                    "claude" => ["opus", "sonnet", "haiku"].map(String::from).to_vec(),
+                    _ => Vec::new(),
+                };
+                p.child(div().child("리뷰어"))
+                    .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                        "{} · {}",
+                        r.agent,
+                        if r.model.is_empty() {
+                            "기본 모델"
+                        } else {
+                            &r.model
+                        }
+                    )))
+                    .child(div().flex().flex_wrap().gap_2().children(
+                        r.agents.iter().enumerate().map(|(i, agent)| {
+                            let name = agent.clone();
+                            button(("reviewer-agent", i), agent.clone())
+                                .when(*agent == r.agent, |b| b.text_color(rgb(ACCENT)))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.set_reviewer(name.clone(), String::new(), cx)
+                                }))
+                        }),
+                    ))
+                    .when(!models.is_empty(), |p| {
+                        p.child(
+                            div()
+                                .id("reviewer-models")
+                                .max_h(px(88.))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .children(models.into_iter().enumerate().map(|(i, model)| {
+                                    let agent = r.agent.clone();
+                                    let chosen = model == r.model;
+                                    button(("reviewer-model", i), model.clone())
+                                        .when(chosen, |b| b.text_color(rgb(ACCENT)))
+                                        .on_click(cx.listener(move |v, _, _, cx| {
+                                            v.set_reviewer(agent.clone(), model.clone(), cx)
+                                        }))
+                                })),
+                        )
+                    })
             })
             .child(
                 div().flex().justify_between().child("AI 사용량").child(

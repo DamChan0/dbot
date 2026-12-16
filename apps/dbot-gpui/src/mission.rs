@@ -284,6 +284,8 @@ mod tests {
                 origin: None,
                 mcp: Vec::new(),
                 skills: Vec::new(),
+                review_agent: None,
+                review_model: None,
             },
             Event::TaskQueued {
                 task,
@@ -360,6 +362,8 @@ mod tests {
             origin: None,
             mcp: Vec::new(),
             skills: Vec::new(),
+            review_agent: None,
+            review_model: None,
         };
         assert!(apply(missions, history, event(id, created)));
     }

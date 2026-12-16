@@ -495,3 +495,78 @@ fn solo_worktree_and_attachments_use_the_submitted_paths() {
         "remembered hello.txt"
     );
 }
+
+#[test]
+fn reviewer_command_shows_sets_and_status_lists_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("config/dbot")).unwrap();
+    fs::create_dir_all(root.join("run")).unwrap();
+    let config = "# mine\nimpl_agent = \"idle\"\nreview_agent = \"idle\"\n\
+                  [agents.idle]\ncmd = [\"sh\", \"-c\", \"sleep 30\"]\n";
+    fs::write(root.join("config/dbot/config.toml"), config).unwrap();
+    let start = |root: &Path| {
+        let d = Daemon(
+            dbot(root)
+                .arg("daemon")
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while UnixStream::connect(root.join("run/dbot.sock")).is_err() {
+            assert!(Instant::now() < deadline, "daemon did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        d
+    };
+    let out = |args: &[&str]| {
+        let o = dbot(root).args(args).output().unwrap();
+        (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stdout).into_owned(),
+            String::from_utf8_lossy(&o.stderr).into_owned(),
+        )
+    };
+    let d = start(root);
+    assert_eq!(out(&["reviewer"]).1, "reviewer: idle (default model)\n");
+    let (ok, text, err) = out(&["reviewer", "idle", "--model", "m1"]);
+    assert!(ok, "{err}");
+    assert_eq!(text, "reviewer: idle m1\n");
+    assert!(!out(&["reviewer", "nope"]).0);
+    assert!(!out(&["reviewer", "--model", "m"]).0);
+    assert!(
+        !out(&[
+            "mission",
+            "create",
+            "t",
+            "--cwd",
+            "/tmp",
+            "--review-model",
+            "m"
+        ])
+        .0
+    );
+    let (ok, text, err) = out(&[
+        "mission",
+        "create",
+        "t",
+        "--cwd",
+        "/tmp",
+        "--review-agent",
+        "idle",
+        "--review-model",
+        "m2",
+    ]);
+    assert!(ok, "{text}{err}");
+    let status = out(&["status"]).1;
+    assert!(status.contains("reviewer: idle m1"), "{status}");
+    assert!(status.contains("   reviewer: idle m2"), "{status}");
+
+    drop(d);
+    let _d = start(root);
+    assert_eq!(out(&["reviewer"]).1, "reviewer: idle m1\n");
+    let saved = fs::read_to_string(root.join("config/dbot/config.toml")).unwrap();
+    assert!(saved.starts_with("# mine\n"), "{saved}");
+    assert!(saved.contains("[agents.idle]"), "{saved}");
+}

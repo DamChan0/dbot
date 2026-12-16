@@ -40,7 +40,7 @@ dbot wait --all
 
 Never poll in loops. `--all` waits for the solo runs still unsettled when the request is made; pass explicit IDs when you also need already-settled results. `run`/`wait` exit 0 on success, 1 on failure, and 2 on a blocker or cancellation. Read each result before acting on it.
 
-When `wait`/`run` exits 2 with a `usage_limit` result (the account or model hit its usage limit; dbot stops at once, no idle wait), the result lists alternatives: other agent/model pairs below 90% used, best first, each with the exact `dbot retry TASK --agent A --model M` command. Show them to the user and ask which to use. Never pick one silently and never switch models on your own. After the answer run that retry; a solo named worker and the rest of a mission keep the new choice. To pick up front, use `dbot mission create --agent A --model M`.
+When `wait`/`run` exits 2 with a `usage_limit` result (the account or model hit its usage limit; dbot stops at once, no idle wait), the result lists alternatives: other agent/model pairs below 90% used, best first, each with the exact `dbot retry TASK --agent A --model M` command. Show them to the user and ask which to use. Never pick one silently and never switch models on your own. After the answer run that retry; a solo named worker and the rest of a mission keep the new choice. To pick up front, use `dbot mission create --agent A --model M`. Only the QA review role: `--review-agent A --review-model M`; the user changes the standing reviewer with `dbot reviewer A --model M` (no argument shows it).
 
 ## Follow-up and review
 

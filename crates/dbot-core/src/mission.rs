@@ -133,6 +133,13 @@ pub struct Mission {
     pub agent: Option<Box<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<Box<str>>,
+    /// Agent and model of the review roles only (`dbot mission create --review-agent`);
+    /// they win over `agent`/`model`, also after a switch when retrying. Empty model =
+    /// the agent's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_agent: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_model: Option<Box<str>>,
     /// When the mission finished (unix ms); set by the engine, cleared if it runs again.
     pub finished: Option<u64>,
     /// Moved to history: read-only.
@@ -171,8 +178,21 @@ impl Mission {
             bad_plans: 0,
             agent: None,
             model: None,
+            review_agent: None,
+            review_model: None,
             finished: None,
             archived: false,
+        }
+    }
+
+    /// The agent and model a task of `role` queued now runs on; none = the configured ones.
+    fn pick(&self, role: Role) -> (Option<Box<str>>, Option<Box<str>>) {
+        match &self.review_agent {
+            Some(a) if role.is_review() => (
+                Some(a.clone()),
+                Some(self.review_model.clone().unwrap_or_default()),
+            ),
+            _ => (self.agent.clone(), self.model.clone()),
         }
     }
 
@@ -472,6 +492,8 @@ impl Mission {
                 origin,
                 mcp,
                 skills,
+                review_agent,
+                review_model,
                 ..
             } => {
                 self.title = title.clone();
@@ -482,6 +504,8 @@ impl Mission {
                 self.origin = origin.clone();
                 self.mcp.clone_from(mcp);
                 self.skills.clone_from(skills);
+                self.review_agent.clone_from(review_agent);
+                self.review_model.clone_from(review_model);
             }
             Event::PhaseEntered { phase, round, .. } => {
                 self.phase = *phase;
@@ -519,6 +543,7 @@ impl Mission {
             Event::TaskQueued {
                 task, role, slice, ..
             } => {
+                let pick = self.pick(*role);
                 self.tasks.push(TaskInfo {
                     id: *task,
                     role: *role,
@@ -532,8 +557,8 @@ impl Mission {
                     reason: None,
                     handle: None,
                     terminal: None,
-                    agent: self.agent.clone(),
-                    model: self.model.clone(),
+                    agent: pick.0,
+                    model: pick.1,
                     usage_limit: None,
                 });
                 if let (Role::Impl, Some(s)) = (role, slice)
@@ -668,10 +693,11 @@ impl Mission {
                     solo.model.clone_from(model);
                 }
                 // Tasks waiting to start run on the new choice too.
+                let review = self.review_agent.is_some();
                 for t in self
                     .tasks
                     .iter_mut()
-                    .filter(|t| t.status == TaskStatus::Queued)
+                    .filter(|t| t.status == TaskStatus::Queued && !(review && t.role.is_review()))
                 {
                     t.agent = Some(agent.clone());
                     t.model = Some(model.clone());

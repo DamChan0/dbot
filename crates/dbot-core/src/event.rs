@@ -29,6 +29,13 @@ pub enum Event {
         mcp: Vec<Box<str>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skills: Vec<Box<str>>,
+        /// Agent and model for the review roles only (`--review-agent`, `--review-model`);
+        /// older logs have none. `review_model` is only set with `review_agent`, and empty
+        /// means the agent's default model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_agent: Option<Box<str>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        review_model: Option<Box<str>>,
     },
     PhaseEntered {
         mission: MissionId,
@@ -155,6 +162,8 @@ mod tests {
                 origin: Some("omp-1".into()),
                 mcp: vec!["blender".into()],
                 skills: vec!["dbot".into()],
+                review_agent: Some("omp".into()),
+                review_model: Some("m".into()),
             },
             Event::MissionCreated {
                 id: m,
@@ -175,6 +184,8 @@ mod tests {
                 origin: None,
                 mcp: Vec::new(),
                 skills: Vec::new(),
+                review_agent: None,
+                review_model: None,
             },
             Event::PhaseEntered {
                 mission: m,
@@ -279,6 +290,8 @@ mod tests {
                 origin: None,
                 mcp,
                 skills,
+                review_agent: None,
+                review_model: None,
                 ..
             } if mcp.is_empty() && skills.is_empty()
         ));

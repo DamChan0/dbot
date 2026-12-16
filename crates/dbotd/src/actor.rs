@@ -27,7 +27,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::backend::pty::kill_group;
 use crate::backend::{Backend, BackendMsg, SpawnSpec};
-use crate::config::{Config, TimeoutAction};
+use crate::config::{self, Config, TimeoutAction, model_ok};
 use crate::gsched::Gate;
 use crate::inbox::Batch;
 use crate::ipc::{self, Call, Reply, Req};
@@ -193,12 +193,33 @@ struct SessionView<'a> {
 struct Snapshot<'a> {
     backend: BackendKind,
     /// Running, waiting and blocked missions plus the finished ones kept in the list.
-    missions: &'a [&'a Mission],
+    missions: &'a [MissionRow<'a>],
     /// Finished missions moved out of the list, newest first.
     history: &'a [&'a Mission],
     workspaces: &'a [WsState],
     /// Agent sessions in dbot mode, still alive.
     sessions: &'a [SessionView<'a>],
+    /// The configured reviewer (what a mission without its own override uses).
+    reviewer: Pair<'a>,
+}
+
+/// An agent and model; empty model = the agent's default.
+#[derive(Serialize)]
+struct Pair<'a> {
+    agent: &'a str,
+    model: &'a str,
+    /// Every agent that can be chosen (only in `Snapshot::reviewer`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    agents: Vec<&'a str>,
+}
+
+#[derive(Serialize)]
+struct MissionRow<'a> {
+    #[serde(flatten)]
+    mission: &'a Mission,
+    /// What its review tasks run on now; none for a solo run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reviewer: Option<Pair<'a>>,
 }
 
 #[derive(Serialize)]
@@ -756,7 +777,7 @@ impl Actor {
         let model = run.map_or_else(
             || {
                 info.and_then(|t| t.model.as_deref())
-                    .unwrap_or("")
+                    .unwrap_or_else(|| self.cfg.model_for(role))
                     .to_owned()
             },
             |run| run.model.to_string(),
@@ -1172,7 +1193,10 @@ impl Actor {
                         .as_deref()
                         .unwrap_or_else(|| self.cfg.agent_for(task.role))
                         .to_owned(),
-                    task.model.as_deref().unwrap_or("").to_owned(),
+                    task.model
+                        .as_deref()
+                        .unwrap_or_else(|| self.cfg.model_for(task.role))
+                        .to_owned(),
                 ),
             };
             Some((agent, model, task.session))
@@ -1310,15 +1334,84 @@ impl Actor {
     }
 
     fn snapshot(&self) -> String {
-        let active: Vec<&Mission> = self.missions.iter().filter(|m| !m.archived).collect();
+        let active: Vec<MissionRow> = self
+            .missions
+            .iter()
+            .filter(|m| !m.archived)
+            .map(|m| MissionRow {
+                mission: m,
+                reviewer: self.reviewer_of(m),
+            })
+            .collect();
         serde_json::to_string(&Snapshot {
             backend: self.backend.kind(),
             missions: &active,
             history: &self.history(),
             workspaces: &self.workspaces,
             sessions: &self.session_views(),
+            reviewer: Pair {
+                agents: self
+                    .cfg
+                    .agents
+                    .iter()
+                    .filter(|a| !a.cmd.is_empty())
+                    .map(|a| &*a.name)
+                    .collect(),
+                ..self.reviewer()
+            },
         })
         .unwrap_or_else(ipc::error_line)
+    }
+
+    /// The configured reviewer.
+    fn reviewer(&self) -> Pair<'_> {
+        Pair {
+            agent: &self.cfg.review_agent,
+            model: self.cfg.model_for(Role::QaReview),
+            agents: Vec::new(),
+        }
+    }
+
+    /// The agent and model `m`'s review tasks start on now: its own pair, else the pair
+    /// every role of it runs on, else the configured reviewer.
+    fn reviewer_of<'a>(&'a self, m: &'a Mission) -> Option<Pair<'a>> {
+        if m.kind == MissionKind::Solo {
+            return None;
+        }
+        Some(match (&m.review_agent, &m.agent) {
+            (Some(agent), _) => Pair {
+                agent,
+                model: m.review_model.as_deref().unwrap_or(""),
+                agents: Vec::new(),
+            },
+            (None, Some(agent)) => Pair {
+                agent,
+                model: m.model.as_deref().unwrap_or(""),
+                agents: Vec::new(),
+            },
+            _ => self.reviewer(),
+        })
+    }
+
+    /// `dbot reviewer`: reads the reviewer, or changes it in the config file and live.
+    /// Tasks already running keep their agent and model.
+    fn set_reviewer(
+        &mut self,
+        agent: Option<Box<str>>,
+        model: Option<Box<str>>,
+    ) -> Result<String, String> {
+        match (agent, model) {
+            (None, Some(_)) => return Err("a model needs an agent".into()),
+            (None, None) => {}
+            (Some(agent), model) => {
+                let (agent, model) = self.pair_ok(&agent, model.as_deref().unwrap_or(""))?;
+                config::write_reviewer(&self.paths.config, &agent, &model)?;
+                self.cfg.set_reviewer(&agent, &model);
+                let line = json!({ "t": "Reviewer", "reviewer": self.reviewer() }).to_string();
+                self.broadcast(line.into());
+            }
+        }
+        Ok(json!({ "ok": true, "reviewer": self.reviewer() }).to_string())
     }
 
     /// Active (unfinished, not archived) missions and runs started from this session.
@@ -1384,7 +1477,9 @@ impl Actor {
                 t.agent
                     .as_deref()
                     .unwrap_or_else(|| self.cfg.agent_for(t.role)),
-                t.model.as_deref().unwrap_or(""),
+                t.model
+                    .as_deref()
+                    .unwrap_or_else(|| self.cfg.model_for(t.role)),
             ),
         };
         let agent = agent.map_or(cur_agent, str::trim);
@@ -1571,6 +1666,8 @@ impl Actor {
                 model,
                 mcp,
                 skills,
+                review_agent,
+                review_model,
             } => {
                 if isolate {
                     return Err("isolate is not supported yet".into());
@@ -1590,12 +1687,21 @@ impl Actor {
                     (None, Some(_)) => return Err("--model needs --agent".into()),
                     (Some(a), m) => Some(self.pair_ok(a, m.unwrap_or(""))?),
                 };
+                let review = match (review_agent.as_deref(), review_model.as_deref()) {
+                    (None, None) => None,
+                    (None, Some(_)) => return Err("--review-model needs --review-agent".into()),
+                    (Some(a), m) => Some(self.pair_ok(a, m.unwrap_or(""))?),
+                };
                 let mcp = crate::optin::normalize("MCP server", mcp)?;
                 let skills = crate::optin::normalize("skill", skills)?;
-                let mut used: Vec<&str> = match &chosen {
-                    Some((a, _)) => vec![&**a],
-                    None => Role::ALL.iter().map(|&r| self.cfg.agent_for(r)).collect(),
-                };
+                let mut used: Vec<&str> = Role::ALL
+                    .iter()
+                    .map(|&r| match (&review, &chosen) {
+                        (Some((a, _)), _) if r.is_review() => &**a,
+                        (_, Some((a, _))) => &**a,
+                        _ => self.cfg.agent_for(r),
+                    })
+                    .collect();
                 used.sort_unstable();
                 used.dedup();
                 crate::optin::check(&self.paths.home, &used, &mcp, &skills)?;
@@ -1632,6 +1738,8 @@ impl Actor {
                         origin: origin.filter(|o| sessions::valid_id(o)),
                         mcp,
                         skills,
+                        review_agent: review.as_ref().map(|r| r.0.clone()),
+                        review_model: review.map(|r| r.1),
                     },
                 );
                 if let Some((agent, model)) = chosen {
@@ -1695,6 +1803,7 @@ impl Actor {
             } => self.chat(workspace, text, &files),
             Req::ChatStop { workspace } => self.chat_stop(workspace),
             Req::ChatHistory { workspace, limit } => self.chat_history(workspace, limit),
+            Req::Reviewer { agent, model } => self.set_reviewer(agent, model),
             Req::Usage { .. } | Req::Models { .. } | Req::Wait { .. } => {
                 unreachable!("answered in call()")
             }
@@ -2129,18 +2238,6 @@ impl Actor {
         })?;
         Ok(json!({"ok": true, "seq": seq}).to_string())
     }
-}
-
-/// The model ends up in an agent's argv: no option injection, nothing a shell would split.
-fn model_ok(m: &str) -> Result<&str, String> {
-    let m = m.trim();
-    if m.len() > 100 || m.starts_with('-') || m.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(
-            "the model must be at most 100 bytes, without spaces, and not start with '-'".into(),
-        );
-    }
-    Ok(m)
 }
 
 impl Actor {
@@ -2738,6 +2835,8 @@ mod tests {
                 origin: None,
                 mcp: Vec::new(),
                 skills: Vec::new(),
+                review_agent: None,
+                review_model: None,
             },
             Event::PhaseEntered {
                 mission: m,
@@ -2830,6 +2929,8 @@ mod tests {
             model: None,
             mcp: Vec::new(),
             skills: Vec::new(),
+            review_agent: None,
+            review_model: None,
         };
         actor.handle(create(Some("omp-1"))).await.unwrap();
         actor.handle(create(None)).await.unwrap();

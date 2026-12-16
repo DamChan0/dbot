@@ -79,6 +79,11 @@ impl Role {
         matches!(self, Role::QaVerify | Role::QaReview | Role::QaUi)
     }
 
+    /// Roles that run on the review agent/model rather than the implementation ones.
+    pub fn is_review(self) -> bool {
+        self == Role::QaReview
+    }
+
     /// The phase in which a task of this role runs.
     pub fn phase(self) -> Phase {
         match self {

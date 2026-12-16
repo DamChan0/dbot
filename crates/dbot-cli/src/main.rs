@@ -158,6 +158,22 @@ enum Cmd {
         #[arg(long)]
         refresh: bool,
     },
+    /// Show or change the agent and model that review missions' work. With AGENT: saves
+    /// it to the config file and applies it to the next review task of every mission
+    /// (running tasks and per-mission overrides are not affected).
+    Reviewer {
+        /// Agent to review with (omp, claude, codex, or one from [agents] in the config).
+        agent: Option<String>,
+        /// Model for that agent (default: its own).
+        #[arg(long, requires = "agent")]
+        model: Option<String>,
+    },
+    /// List the models the engine offers (omp's), one selector per line.
+    Models {
+        /// Skip the daemon's 10-minute cache.
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Manage the bundled agent skill.
     Skill(skill::Skill),
     /// Register agent sessions that are in dbot mode (used by `/dbot-mode`).
@@ -185,6 +201,13 @@ enum MissionCmd {
         /// Model for that agent (default: its own); needs --agent.
         #[arg(long, requires = "agent")]
         model: Option<String>,
+        /// Run only the review roles (QA review) of the mission on this agent; --agent
+        /// still moves every other role.
+        #[arg(long)]
+        review_agent: Option<String>,
+        /// Model for --review-agent (default: its own); needs --review-agent.
+        #[arg(long, requires = "review_agent")]
+        review_model: Option<String>,
         /// Give the slim workers this MCP server from your harness config. Repeatable.
         #[arg(long = "mcp", value_name = "NAME")]
         mcp: Vec<String>,
@@ -268,6 +291,8 @@ fn main() -> ExitCode {
                     model,
                     mcp,
                     skills,
+                    review_agent,
+                    review_model,
                     isolate,
                 },
         } => {
@@ -285,7 +310,8 @@ fn main() -> ExitCode {
             };
             json!({"op": "create", "title": title, "cwd": cwd, "workspace": workspace,
                 "origin": session::origin(), "agent": agent, "model": model,
-                "mcp": mcp, "skills": skills})
+                "mcp": mcp, "skills": skills,
+                "review_agent": review_agent, "review_model": review_model})
         }
         Cmd::Ws { cmd } => return ws(&paths, cmd),
         Cmd::Watch { mission, interval } => {
@@ -300,6 +326,33 @@ fn main() -> ExitCode {
             return match call(&paths, &json!({"op": "usage", "refresh": refresh})) {
                 Ok(v) => {
                     print_usage(&v);
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            };
+        }
+        Cmd::Reviewer { agent, model } => {
+            let req = json!({"op": "reviewer", "agent": agent, "model": model});
+            return match call(&paths, &req) {
+                Ok(v) => {
+                    let r = &v["reviewer"];
+                    let model = r["model"].as_str().filter(|m| !m.is_empty());
+                    println!(
+                        "reviewer: {} {}",
+                        r["agent"].as_str().unwrap_or(""),
+                        model.unwrap_or("(default model)")
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            };
+        }
+        Cmd::Models { refresh } => {
+            return match call(&paths, &json!({"op": "models", "refresh": refresh})) {
+                Ok(v) => {
+                    for m in v["models"].as_array().into_iter().flatten() {
+                        println!("{}", m["selector"].as_str().unwrap_or_default());
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => fail(e),
@@ -740,6 +793,11 @@ fn print_status(v: &Value, paths: &Paths) {
     let missions = v["missions"].as_array().unwrap_or(&empty);
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
     println!("backend: {}", s(&v["backend"]));
+    let reviewer = |r: &Value| {
+        let model = r["model"].as_str().filter(|m| !m.is_empty());
+        format!("{} {}", s(&r["agent"]), model.unwrap_or("(default model)"))
+    };
+    println!("reviewer: {}", reviewer(&v["reviewer"]));
     print_workspaces(v);
     session::print(v);
     if missions.is_empty() {
@@ -766,6 +824,9 @@ fn print_status(v: &Value, paths: &Paths) {
                 .filter(|l| !l.is_empty())
                 .map_or(String::new(), |l| format!("  from {l}")),
         );
+        if m["reviewer"].is_object() {
+            println!("   reviewer: {}", reviewer(&m["reviewer"]));
+        }
         if s(&m["phase"]) == "plan_review" {
             for (i, sl) in m["slices"].as_array().unwrap_or(&empty).iter().enumerate() {
                 println!(

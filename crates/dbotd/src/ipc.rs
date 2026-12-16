@@ -71,6 +71,9 @@ pub enum Req {
         mcp: Vec<Box<str>>,
         #[serde(default)]
         skills: Vec<Box<str>>,
+        /// Run only the review roles on this agent (and `review_model`).
+        review_agent: Option<Box<str>>,
+        review_model: Option<Box<str>>,
     },
     Run(RunRequest),
     Wait {
@@ -150,6 +153,13 @@ pub enum Req {
     Models {
         #[serde(default)]
         refresh: bool,
+    },
+    /// The agent and model of the review roles. Without `agent`: read them. With it:
+    /// set them in the config file and live (the next review task uses them; running
+    /// tasks keep theirs). A set without `model` clears the model (the agent's default).
+    Reviewer {
+        agent: Option<Box<str>>,
+        model: Option<Box<str>>,
     },
     Snapshot,
     /// Moves finished missions (done, failed, cancelled) to history.

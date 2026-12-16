@@ -1238,3 +1238,180 @@ fn mission_opt_ins_survive_a_daemon_restart() {
     assert_eq!(s["missions"][0]["mcp"], json!(["hermes"]), "{s}");
     assert_eq!(s["missions"][0]["skills"], json!(["dbot"]), "{s}");
 }
+
+/// An `omp` stand-in: records its argv (one per line), then acts as the fake worker.
+fn omp_stub(root: &Path, top: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let stub = bin.join("omp");
+    std::fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$DBOT_TASK_DIR/argv.txt\"\n\
+             DBOT_FAKE_DELAY=0 DBOT_FAKE_QA_FAILS=0 exec sh {}\n",
+            dbotd::config::FAKE_WORKER
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cfg = format!(
+        "# keep me\nimpl_agent = \"omp\"\nreview_agent = \"omp\"\n{top}\n\
+         [agents.omp]\ncmd = [{:?}]\n",
+        stub
+    );
+    std::fs::create_dir_all(root.join("config/dbot")).unwrap();
+    std::fs::write(root.join("config/dbot/config.toml"), &cfg).unwrap();
+    cfg
+}
+
+/// Creates a mission with `create`'s extra fields, runs `at_plan_review`, approves, and
+/// returns the `--model` each task's `omp` was started with, by role.
+fn review_models(
+    root: &Path,
+    p: &Paths,
+    extra: Value,
+    at_plan_review: impl FnOnce(&mut Client),
+) -> std::collections::BTreeMap<String, Option<String>> {
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let mut req = json!({"op": "create", "title": "t", "cwd": work});
+    req.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    let mut c = Client::new(p);
+    let r = c.call(&req.to_string());
+    assert_eq!(r["ok"], true, "{r}");
+    c.wait("plan_review");
+    at_plan_review(&mut c);
+    assert_eq!(c.call(r#"{"op":"approve","mission":0}"#)["ok"], true);
+    let s = c.wait("done");
+    let mut out = std::collections::BTreeMap::new();
+    for t in s["missions"][0]["tasks"].as_array().unwrap() {
+        let id = dbot_core::TaskId(t["id"].as_u64().unwrap() as _);
+        let argv =
+            std::fs::read_to_string(p.task_dir(dbot_core::MissionId(0), id).join("argv.txt"))
+                .unwrap();
+        let lines: Vec<&str> = argv.lines().collect();
+        let model = lines
+            .iter()
+            .position(|l| *l == "--model")
+            .map(|i| lines[i + 1].to_owned());
+        out.insert(t["role"].as_str().unwrap().to_owned(), model);
+    }
+    out
+}
+
+fn some(m: &str) -> Option<String> {
+    Some(m.to_owned())
+}
+
+#[test]
+fn models_follow_config_then_mission_then_review_override() {
+    let top = "impl_model = \"cfg-impl\"\nreview_model = \"cfg-review\"";
+    let run = |extra: Value| {
+        let dir = tempfile::tempdir().unwrap();
+        omp_stub(dir.path(), top);
+        let (_d, p) = common::Daemon::start(dir.path(), &mut common::daemon_command(dir.path()));
+        review_models(dir.path(), &p, extra, |_| {})
+    };
+
+    // Config alone: impl roles get impl_model, the review role review_model.
+    let m = run(json!({}));
+    assert_eq!(m["planner"], some("cfg-impl"), "{m:?}");
+    assert_eq!(m["impl"], some("cfg-impl"), "{m:?}");
+    assert_eq!(m["qa_verify"], some("cfg-impl"), "{m:?}");
+    assert_eq!(m["qa_review"], some("cfg-review"), "{m:?}");
+
+    // A per-mission --agent/--model moves every role, review included, over the config.
+    let m = run(json!({"agent": "omp", "model": "m-all"}));
+    assert!(m.values().all(|v| *v == some("m-all")), "{m:?}");
+
+    // A per-mission review override moves only the review role.
+    let m = run(json!({"agent": "omp", "model": "m-all",
+        "review_agent": "omp", "review_model": "m-rev"}));
+    assert_eq!(m["impl"], some("m-all"), "{m:?}");
+    assert_eq!(m["qa_review"], some("m-rev"), "{m:?}");
+
+    // Without --model the review override runs the agent's default model.
+    let m = run(json!({"review_agent": "omp"}));
+    assert_eq!(m["impl"], some("cfg-impl"), "{m:?}");
+    assert_eq!(m["qa_review"], None, "{m:?}");
+}
+
+#[test]
+fn reviewer_change_is_live_persisted_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    omp_stub(root, "impl_model = \"cfg-impl\"");
+    let file = root.join("config/dbot/config.toml");
+    let (d, p) = common::Daemon::start(root, &mut common::daemon_command(root));
+
+    let m = review_models(root, &p, json!({}), |c| {
+        let r = c.call(r#"{"op":"reviewer"}"#);
+        assert_eq!(r["reviewer"]["agent"], "omp", "{r}");
+        assert_eq!(r["reviewer"]["model"], "", "{r}");
+        let r = c.call(r#"{"op":"reviewer","agent":"omp","model":"anthropic/claude-sonnet-5-5"}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["reviewer"]["model"], "anthropic/claude-sonnet-5-5", "{r}");
+        let s = c.call(r#"{"op":"snapshot"}"#);
+        assert_eq!(s["reviewer"]["model"], "anthropic/claude-sonnet-5-5", "{s}");
+        assert_eq!(s["missions"][0]["reviewer"]["agent"], "omp", "{s}");
+        assert_eq!(
+            s["missions"][0]["reviewer"]["model"], "anthropic/claude-sonnet-5-5",
+            "{s}"
+        );
+    });
+    // Tasks that already ran keep their model; the next review task takes the new one.
+    assert_eq!(m["planner"], some("cfg-impl"), "{m:?}");
+    assert_eq!(m["impl"], some("cfg-impl"), "{m:?}");
+    assert_eq!(m["qa_review"], some("anthropic/claude-sonnet-5-5"), "{m:?}");
+
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("# keep me\n"), "{text}");
+    assert!(text.contains("impl_agent = \"omp\""), "{text}");
+    assert!(text.contains("impl_model = \"cfg-impl\""), "{text}");
+    assert!(
+        text.contains("review_model = \"anthropic/claude-sonnet-5-5\""),
+        "{text}"
+    );
+    assert!(text.contains("[agents.omp]"), "{text}");
+
+    drop(d);
+    let (_d, p) = common::Daemon::start(root, &mut common::daemon_command(root));
+    let r = Client::new(&p).call(r#"{"op":"reviewer"}"#);
+    assert_eq!(r["reviewer"]["agent"], "omp", "{r}");
+    assert_eq!(r["reviewer"]["model"], "anthropic/claude-sonnet-5-5", "{r}");
+
+    // Choosing the agent alone drops the model again (and its key).
+    let r = Client::new(&p).call(r#"{"op":"reviewer","agent":"omp"}"#);
+    assert_eq!(r["reviewer"]["model"], "", "{r}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("review_model"), "{text}");
+    assert!(text.contains("# keep me"), "{text}");
+}
+
+#[test]
+fn bad_reviewer_requests_are_refused_and_change_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let before = omp_stub(root, "");
+    let (_d, p) = common::Daemon::start(root, &mut common::daemon_command(root));
+    let mut c = Client::new(&p);
+    for req in [
+        r#"{"op":"reviewer","agent":"nope"}"#,
+        r#"{"op":"reviewer","model":"m"}"#,
+        r#"{"op":"create","title":"t","cwd":"/tmp","review_agent":"nope"}"#,
+        r#"{"op":"create","title":"t","cwd":"/tmp","review_model":"m"}"#,
+    ] {
+        let r = c.call(req);
+        assert_eq!(r["ok"], false, "{req}: {r}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("config/dbot/config.toml")).unwrap(),
+        before
+    );
+    let s = c.call(r#"{"op":"snapshot"}"#);
+    assert_eq!(s["missions"].as_array().unwrap().len(), 0, "{s}");
+    assert_eq!(s["reviewer"]["agent"], "omp", "{s}");
+}

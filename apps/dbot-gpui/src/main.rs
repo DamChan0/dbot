@@ -47,6 +47,7 @@ struct Dbot {
     form: Option<session::Form>,
     form_busy: bool,
     models: Vec<engine::Model>,
+    reviewer: Option<engine::Reviewer>,
     usage: Vec<engine::Quota>,
     usage_pending: bool,
     usage_at: Option<Instant>,
@@ -186,6 +187,7 @@ impl Dbot {
             form: None,
             form_busy: false,
             models: Vec::new(),
+            reviewer: None,
             usage: Vec::new(),
             usage_pending: false,
             usage_at: None,
@@ -224,6 +226,7 @@ impl Dbot {
                 self.missions = snapshot.missions;
                 self.history = snapshot.history;
                 self.sessions = snapshot.sessions;
+                self.reviewer = snapshot.reviewer;
                 self.backend = Some(snapshot.backend);
                 self.connected = true;
                 self.error = None;
@@ -305,6 +308,7 @@ impl Dbot {
                 }
             }
             Ok(Frame::Notice(Notice::Sessions { sessions })) => self.sessions = sessions,
+            Ok(Frame::Notice(Notice::Reviewer { reviewer })) => self.apply_reviewer(reviewer),
             Ok(Frame::Notice(Notice::MissionDeleted { id })) => {
                 mission::delete(&mut self.history, id);
                 if self.selected_mission == Some(id) {
@@ -560,6 +564,9 @@ impl Render for Dbot {
                     v.engine_panel = !v.engine_panel;
                     if v.engine_panel && v.skill.open {
                         v.toggle_skill_panel(cx);
+                    }
+                    if v.engine_panel {
+                        v.ensure_models(cx);
                     }
                     v.schedule_usage(window, cx);
                     cx.notify();

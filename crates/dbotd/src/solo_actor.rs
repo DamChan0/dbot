@@ -155,6 +155,11 @@ impl Actor {
         let model = model_ok(
             requested_model
                 .or_else(|| existing.map(|w| &*w.model))
+                .or_else(|| {
+                    (agent == &*self.cfg.impl_agent)
+                        .then_some(self.cfg.impl_model.as_deref())
+                        .flatten()
+                })
                 .unwrap_or(""),
         )?;
         if let Some(w) = existing {
@@ -231,6 +236,8 @@ impl Actor {
             origin: req.origin.filter(|o| crate::sessions::valid_id(o)),
             mcp: Vec::new(),
             skills: Vec::new(),
+            review_agent: None,
+            review_model: None,
         };
         self.claim_id(id);
         self.missions.push(Mission::new(id, self.policy));
