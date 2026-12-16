@@ -145,7 +145,7 @@ export default class Dbot extends View {
     this.tail = null;
     this.edit = null;
     this.input = null;
-    this.picking = false;
+    this.picking = null;
     this.models = null;
     this.listening = false;
     this.placing = false;
@@ -234,19 +234,28 @@ export default class Dbot extends View {
     });
   }
 
-  reviewer(t) {
-    const r = this.data?.reviewer;
+  // Settings section: the worker and reviewer agent/model rows (`dbot worker`, `dbot reviewer`).
+  settings(t) {
+    return v_flex().border_b(1).border_color(t.border)
+      .child(div().px(10).pt(5).text_size(11).font_semibold().child("Settings"))
+      .child(this.setting(t, "worker", "Worker"))
+      .child(this.setting(t, "reviewer", "Reviewer"));
+  }
+
+  setting(t, key, label) {
+    const r = this.data?.[key];
     if (!r) return null;
+    const open = this.picking === key;
     const models = r.agent === "omp" ? this.models ?? [] : r.agent === "claude" ? ["opus", "sonnet", "haiku"] : [];
-    const set = (agent, model) => (cx) => this.act(cx, "reviewer", agent, ...(model ? ["--model", model] : []));
-    return v_flex().px(10).py(5).gap(4).border_b(1).border_color(t.border).text_size(11)
+    const set = (agent, model) => (cx) => this.act(cx, key, agent, ...(model ? ["--model", model] : []));
+    return v_flex().px(10).py(5).gap(4).text_size(11)
       .child(h_flex().gap(6).items_center()
-        .child(div().flex_1().truncate().text_color(t.muted).child(`reviewer · ${r.agent} ${r.model || "(default model)"}`))
-        .child(this.button(t, "reviewer-toggle", this.picking ? "닫기" : "변경", (cx) => { this.picking = !this.picking; if (this.picking) this.loadModels(cx); cx.notify(); })))
-      .when(this.picking, (d) => d
-        .child(h_flex().gap(5).flex_wrap().children((r.agents ?? []).map((a) => this.button(t, `reviewer-agent-${a}`, a, set(a), a === r.agent ? t.accent : t.muted))))
-        .when(models.length > 0, (d) => d.child(h_flex().id("reviewer-models").gap(5).flex_wrap().max_h(90).overflow_y_scrollbar()
-          .children(models.map((m) => this.button(t, `reviewer-model-${m}`, m, set(r.agent, m), m === r.model ? t.accent : t.muted))))));
+        .child(div().flex_1().truncate().text_color(t.muted).child(`${label} · ${r.agent} ${r.model || "(default model)"}`))
+        .child(this.button(t, `${key}-toggle`, open ? "닫기" : "변경", (cx) => { this.picking = open ? null : key; if (this.picking) this.loadModels(cx); cx.notify(); })))
+      .when(open, (d) => d
+        .child(h_flex().gap(5).flex_wrap().children((r.agents ?? []).map((a) => this.button(t, `${key}-agent-${a}`, a, set(a), a === r.agent ? t.accent : t.muted))))
+        .when(models.length > 0, (d) => d.child(h_flex().id(`${key}-models`).gap(5).flex_wrap().max_h(90).overflow_y_scrollbar()
+          .children(models.map((m) => this.button(t, `${key}-model-${m}`, m, set(r.agent, m), m === r.model ? t.accent : t.muted))))));
   }
 
   close() {
@@ -451,7 +460,7 @@ export default class Dbot extends View {
         .child(div().size(7).rounded(4).bg(this.down ? t.blocked : this.data ? t.done : t.dim)))
       .when(this.placing, (d) => d.child(h_flex().px(10).py(5).gap(5).flex_wrap().border_b(1).border_color(t.border).text_size(11)
         .children(PLACES.map((p) => this.button(t, `place-${p.id}`, p.label, (cx) => this.place(cx, p.id), where(layout()) === p.id ? t.accent : t.muted)))))
-      .when(Boolean(this.data?.reviewer), (d) => d.child(this.reviewer(t)))
+      .when(Boolean(this.data?.worker || this.data?.reviewer), (d) => d.child(this.settings(t)))
       .when((this.data?.sessions ?? []).length > 0, (d) => d.child(v_flex().px(10).py(5).gap(2).border_b(1).border_color(t.border).text_size(11).text_color(t.muted)
         .children(this.data.sessions.map((s) => div().truncate().child(`dbot mode · ${s.harness} ${s.id.slice(0, 8)} · ${s.runs} active run${s.runs === 1 ? "" : "s"} · ${s.cwd}`)))))
       .when(Boolean(this.down), (d) => d.child(v_flex().p(8).gap(6).text_color(t.blocked)

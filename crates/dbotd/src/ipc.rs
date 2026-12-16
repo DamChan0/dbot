@@ -161,6 +161,12 @@ pub enum Req {
         agent: Option<Box<str>>,
         model: Option<Box<str>>,
     },
+    /// The agent and model of the planner, recon, impl and QA verify/UI roles; same
+    /// protocol as `Reviewer` (the next such task uses them).
+    Worker {
+        agent: Option<Box<str>>,
+        model: Option<Box<str>>,
+    },
     Snapshot,
     /// Moves finished missions (done, failed, cancelled) to history.
     Remove {

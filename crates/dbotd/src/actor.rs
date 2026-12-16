@@ -201,6 +201,8 @@ struct Snapshot<'a> {
     sessions: &'a [SessionView<'a>],
     /// The configured reviewer (what a mission without its own override uses).
     reviewer: Pair<'a>,
+    /// The configured worker (what a mission without its own agent uses).
+    worker: Pair<'a>,
 }
 
 /// An agent and model; empty model = the agent's default.
@@ -1359,6 +1361,16 @@ impl Actor {
                     .collect(),
                 ..self.reviewer()
             },
+            worker: Pair {
+                agents: self
+                    .cfg
+                    .agents
+                    .iter()
+                    .filter(|a| !a.cmd.is_empty())
+                    .map(|a| &*a.name)
+                    .collect(),
+                ..self.worker()
+            },
         })
         .unwrap_or_else(ipc::error_line)
     }
@@ -1412,6 +1424,36 @@ impl Actor {
             }
         }
         Ok(json!({ "ok": true, "reviewer": self.reviewer() }).to_string())
+    }
+
+    /// The configured worker (planner, recon, impl, QA verify/UI).
+    fn worker(&self) -> Pair<'_> {
+        Pair {
+            agent: &self.cfg.impl_agent,
+            model: self.cfg.model_for(Role::Impl),
+            agents: Vec::new(),
+        }
+    }
+
+    /// `dbot worker`: reads the worker, or changes it in the config file and live.
+    /// Tasks already running keep their agent and model.
+    fn set_worker(
+        &mut self,
+        agent: Option<Box<str>>,
+        model: Option<Box<str>>,
+    ) -> Result<String, String> {
+        match (agent, model) {
+            (None, Some(_)) => return Err("a model needs an agent".into()),
+            (None, None) => {}
+            (Some(agent), model) => {
+                let (agent, model) = self.pair_ok(&agent, model.as_deref().unwrap_or(""))?;
+                config::write_worker(&self.paths.config, &agent, &model)?;
+                self.cfg.set_worker(&agent, &model);
+                let line = json!({ "t": "Worker", "worker": self.worker() }).to_string();
+                self.broadcast(line.into());
+            }
+        }
+        Ok(json!({ "ok": true, "worker": self.worker() }).to_string())
     }
 
     /// Active (unfinished, not archived) missions and runs started from this session.
@@ -1804,6 +1846,7 @@ impl Actor {
             Req::ChatStop { workspace } => self.chat_stop(workspace),
             Req::ChatHistory { workspace, limit } => self.chat_history(workspace, limit),
             Req::Reviewer { agent, model } => self.set_reviewer(agent, model),
+            Req::Worker { agent, model } => self.set_worker(agent, model),
             Req::Usage { .. } | Req::Models { .. } | Req::Wait { .. } => {
                 unreachable!("answered in call()")
             }

@@ -295,6 +295,13 @@ impl Config {
         self.review_model = Some(model).filter(|m| !m.is_empty()).map(Into::into);
     }
 
+    /// The worker the next planner, recon, impl and QA verify/UI task uses unless its
+    /// mission overrides it.
+    pub fn set_worker(&mut self, agent: &str, model: &str) {
+        self.impl_agent = agent.into();
+        self.impl_model = Some(model).filter(|m| !m.is_empty()).map(Into::into);
+    }
+
     /// The command `role` runs with: `oneshot_cmd` for every role but impl (only impl
     /// sessions are resumed), when the agent has one.
     pub fn agent_cmd(&self, name: &str, role: Role) -> Option<&[Box<str>]> {
@@ -433,13 +440,22 @@ fn set_key(text: &str, key: &str, value: Option<&str>) -> String {
 /// Writes `review_agent`/`review_model` into the config file at `path` (created when
 /// missing), keeping the other keys and comments. An empty `model` removes the key.
 pub fn write_reviewer(path: &Path, agent: &str, model: &str) -> Result<(), String> {
+    write_pair(path, ["review_agent", "review_model"], agent, model)
+}
+
+/// The same for `impl_agent`/`impl_model`.
+pub fn write_worker(path: &Path, agent: &str, model: &str) -> Result<(), String> {
+    write_pair(path, ["impl_agent", "impl_model"], agent, model)
+}
+
+fn write_pair(path: &Path, keys: [&str; 2], agent: &str, model: &str) -> Result<(), String> {
     let old = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    let new = set_key(&old, "review_agent", Some(agent));
-    let new = set_key(&new, "review_model", Some(model).filter(|m| !m.is_empty()));
+    let new = set_key(&old, keys[0], Some(agent));
+    let new = set_key(&new, keys[1], Some(model).filter(|m| !m.is_empty()));
     // Never leave the user a file the engine would refuse to start with.
     toml::from_str::<Config>(&new).map_err(|e| format!("{}: {e}", path.display()))?;
     if let Some(dir) = path.parent() {

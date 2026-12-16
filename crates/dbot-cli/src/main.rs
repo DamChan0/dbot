@@ -168,6 +168,17 @@ enum Cmd {
         #[arg(long, requires = "agent")]
         model: Option<String>,
     },
+    /// Show or change the agent and model that plan, recon and implement missions (and
+    /// run their QA verify/UI checks). With AGENT: saves it to the config file and applies
+    /// it to the next such task of every mission (running tasks and per-mission overrides
+    /// are not affected).
+    Worker {
+        /// Agent to work with (omp, claude, codex, or one from [agents] in the config).
+        agent: Option<String>,
+        /// Model for that agent (default: its own).
+        #[arg(long, requires = "agent")]
+        model: Option<String>,
+    },
     /// List the models the engine offers (omp's), one selector per line.
     Models {
         /// Skip the daemon's 10-minute cache.
@@ -339,6 +350,22 @@ fn main() -> ExitCode {
                     let model = r["model"].as_str().filter(|m| !m.is_empty());
                     println!(
                         "reviewer: {} {}",
+                        r["agent"].as_str().unwrap_or(""),
+                        model.unwrap_or("(default model)")
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            };
+        }
+        Cmd::Worker { agent, model } => {
+            let req = json!({"op": "worker", "agent": agent, "model": model});
+            return match call(&paths, &req) {
+                Ok(v) => {
+                    let r = &v["worker"];
+                    let model = r["model"].as_str().filter(|m| !m.is_empty());
+                    println!(
+                        "worker: {} {}",
                         r["agent"].as_str().unwrap_or(""),
                         model.unwrap_or("(default model)")
                     );
@@ -797,6 +824,7 @@ fn print_status(v: &Value, paths: &Paths) {
         let model = r["model"].as_str().filter(|m| !m.is_empty());
         format!("{} {}", s(&r["agent"]), model.unwrap_or("(default model)"))
     };
+    println!("worker: {}", reviewer(&v["worker"]));
     println!("reviewer: {}", reviewer(&v["reviewer"]));
     print_workspaces(v);
     session::print(v);

@@ -47,7 +47,8 @@ struct Dbot {
     form: Option<session::Form>,
     form_busy: bool,
     models: Vec<engine::Model>,
-    reviewer: Option<engine::Reviewer>,
+    reviewer: Option<engine::Pick>,
+    worker_pick: Option<engine::Pick>,
     usage: Vec<engine::Quota>,
     usage_pending: bool,
     usage_at: Option<Instant>,
@@ -188,6 +189,7 @@ impl Dbot {
             form_busy: false,
             models: Vec::new(),
             reviewer: None,
+            worker_pick: None,
             usage: Vec::new(),
             usage_pending: false,
             usage_at: None,
@@ -227,6 +229,7 @@ impl Dbot {
                 self.history = snapshot.history;
                 self.sessions = snapshot.sessions;
                 self.reviewer = snapshot.reviewer;
+                self.worker_pick = snapshot.worker;
                 self.backend = Some(snapshot.backend);
                 self.connected = true;
                 self.error = None;
@@ -309,6 +312,7 @@ impl Dbot {
             }
             Ok(Frame::Notice(Notice::Sessions { sessions })) => self.sessions = sessions,
             Ok(Frame::Notice(Notice::Reviewer { reviewer })) => self.apply_reviewer(reviewer),
+            Ok(Frame::Notice(Notice::Worker { worker })) => self.apply_worker(worker),
             Ok(Frame::Notice(Notice::MissionDeleted { id })) => {
                 mission::delete(&mut self.history, id);
                 if self.selected_mission == Some(id) {

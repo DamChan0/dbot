@@ -172,7 +172,7 @@ All keys are optional in `$XDG_CONFIG_HOME/dbot/config.toml` (default `~/.config
 | `timeout_action` | `"mark"` | Mark stalled, or set `"kill"` to stop and block. |
 | `idle_nudge_min` | `10` | Silence before a mission-worker reminder, then stall after another interval (`0` disables). |
 | `plan_approval` | `true` | Require plan approval before recon. |
-| `impl_agent` | `"omp"` | Agent for roles other than QA review. |
+| `impl_agent` | `"omp"` | Agent for roles other than QA review. Change it live with `dbot worker AGENT [--model M]`. |
 | `impl_model` | Unset | Model for `impl_agent` (planner, recon, implementation, verification); unset = the agent's default. A solo run uses it only when it runs on `impl_agent`. |
 | `review_agent` | `"codex"` | Agent for QA review. Change it live with `dbot reviewer AGENT [--model M]`. |
 | `review_model` | Unset | Model for `review_agent`; unset = the agent's default. |
@@ -188,7 +188,9 @@ All keys are optional in `$XDG_CONFIG_HOME/dbot/config.toml` (default `~/.config
 
 Model precedence, highest first: a mission's `--review-agent/--review-model` (review role only); a mission's `--agent/--model` or a `dbot retry --model` switch; `routing.*` by difficulty (solo runs, implementation roles); `impl_model` / `review_model` in the config.
 
-`dbot reviewer` prints the current reviewer; `dbot reviewer AGENT [--model M]` writes `review_agent`/`review_model` to `config.toml` (other keys and comments are kept) and applies them to the running engine: the next review task of every mission uses them, running tasks and missions with their own `--review-agent` do not change. `dbot status`, the Herdr mod and the GPUI settings panel show the reviewer; the last two offer the agent and the model list from `models_cmd`. `dbot models` prints that list.
+`dbot reviewer` prints the current reviewer; `dbot reviewer AGENT [--model M]` writes `review_agent`/`review_model` to `config.toml` (other keys and comments are kept) and applies them to the running engine: the next review task of every mission uses them, running tasks and missions with their own `--review-agent` do not change. `dbot worker` and `dbot worker AGENT [--model M]` do the same for `impl_agent`/`impl_model`: the next planner, recon, impl and QA verify/UI task of every mission uses them, running tasks and missions with their own `--agent` do not change. `dbot status`, the Herdr mod and the GPUI settings panel show both (Worker and Reviewer rows); the last two have an agent picker and a model picker (the list from `models_cmd`) per row, and a change applies live and persists. `dbot models` prints that list.
+
+A worker's `result.json` is parsed strictly, with one exception: `files_changed` may be a boolean (read as no files) or a string (read as one file) instead of a list; every other deviation still fails the task as `bad result.json`.
 
 Built-in worker commands are slim, so each worker starts with a small context: `omp --auto-approve --no-context-files --no-skills --no-rules --no-extensions`, `claude --dangerously-skip-permissions --setting-sources project,local --strict-mcp-config --disable-slash-commands`, and `codex --dangerously-bypass-approvals-and-sandbox -c project_doc_max_bytes=0` (`oneshot_cmd` for codex: `codex exec … --skip-git-repo-check -c project_doc_max_bytes=0`; the others have none). Setting `agents.<name>.cmd` replaces these, so the worker is no longer slim.
 

@@ -55,13 +55,16 @@ pub struct Snapshot {
     #[serde(default)]
     pub sessions: Vec<SessionView>,
     #[serde(default)]
-    pub reviewer: Option<Reviewer>,
+    pub reviewer: Option<Pick>,
+    #[serde(default)]
+    pub worker: Option<Pick>,
 }
 
-/// The agent and model of the review roles; `agents` (only in a snapshot or a reply to
-/// setting it) lists what can be chosen. Empty model = the agent's default.
+/// The agent and model of the review roles or of the worker roles; `agents` (only in a
+/// snapshot or a reply to setting it) lists what can be chosen. Empty model = the
+/// agent's default.
 #[derive(Clone, Default, Deserialize)]
-pub struct Reviewer {
+pub struct Pick {
     pub agent: String,
     #[serde(default)]
     pub model: String,
@@ -99,7 +102,10 @@ pub enum Notice {
         sessions: Vec<SessionView>,
     },
     Reviewer {
-        reviewer: Reviewer,
+        reviewer: Pick,
+    },
+    Worker {
+        worker: Pick,
     },
 }
 
@@ -202,6 +208,10 @@ pub enum Operation {
         agent: String,
         model: String,
     },
+    Worker {
+        agent: String,
+        model: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -226,7 +236,8 @@ pub struct Reply {
     pub bytes: Option<String>,
     #[serde(default)]
     pub models: Vec<Model>,
-    pub reviewer: Option<Reviewer>,
+    pub reviewer: Option<Pick>,
+    pub worker: Option<Pick>,
     #[serde(default)]
     pub items: Vec<Quota>,
 }

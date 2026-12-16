@@ -1415,3 +1415,66 @@ fn bad_reviewer_requests_are_refused_and_change_nothing() {
     assert_eq!(s["missions"].as_array().unwrap().len(), 0, "{s}");
     assert_eq!(s["reviewer"]["agent"], "omp", "{s}");
 }
+
+#[test]
+fn worker_change_is_live_persisted_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    omp_stub(
+        root,
+        "impl_model = \"cfg-impl\"\nreview_model = \"cfg-review\"",
+    );
+    let file = root.join("config/dbot/config.toml");
+    let (d, p) = common::Daemon::start(root, &mut common::daemon_command(root));
+
+    let m = review_models(root, &p, json!({}), |c| {
+        let r = c.call(r#"{"op":"worker"}"#);
+        assert_eq!(r["worker"]["agent"], "omp", "{r}");
+        assert_eq!(r["worker"]["model"], "cfg-impl", "{r}");
+        let r = c.call(r#"{"op":"worker","agent":"omp","model":"new-impl"}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["worker"]["model"], "new-impl", "{r}");
+        let s = c.call(r#"{"op":"snapshot"}"#);
+        assert_eq!(s["worker"]["model"], "new-impl", "{s}");
+        let agents = s["worker"]["agents"].as_array().unwrap();
+        assert!(agents.contains(&json!("omp")), "{s}");
+        assert_eq!(s["reviewer"]["model"], "cfg-review", "{s}");
+    });
+    // Tasks that already ran keep their model; the next impl and QA tasks take the new one.
+    assert_eq!(m["planner"], some("cfg-impl"), "{m:?}");
+    assert_eq!(m["impl"], some("new-impl"), "{m:?}");
+    assert_eq!(m["qa_verify"], some("new-impl"), "{m:?}");
+    assert_eq!(m["qa_review"], some("cfg-review"), "{m:?}");
+
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("# keep me\n"), "{text}");
+    assert!(text.contains("impl_model = \"new-impl\""), "{text}");
+    assert!(!text.contains("cfg-impl"), "{text}");
+    assert!(text.contains("review_model = \"cfg-review\""), "{text}");
+    assert!(text.contains("[agents.omp]"), "{text}");
+
+    drop(d);
+    let (_d, p) = common::Daemon::start(root, &mut common::daemon_command(root));
+    let r = Client::new(&p).call(r#"{"op":"worker"}"#);
+    assert_eq!(r["worker"]["agent"], "omp", "{r}");
+    assert_eq!(r["worker"]["model"], "new-impl", "{r}");
+
+    // Choosing the agent alone drops the model again (and its key).
+    let r = Client::new(&p).call(r#"{"op":"worker","agent":"omp"}"#);
+    assert_eq!(r["worker"]["model"], "", "{r}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("impl_model"), "{text}");
+    assert!(text.contains("# keep me"), "{text}");
+
+    // Bad requests are refused and change nothing.
+    let before = text;
+    let mut c = Client::new(&p);
+    for req in [
+        r#"{"op":"worker","agent":"nope"}"#,
+        r#"{"op":"worker","model":"m"}"#,
+    ] {
+        let r = c.call(req);
+        assert_eq!(r["ok"], false, "{req}: {r}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+}

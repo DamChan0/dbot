@@ -110,20 +110,94 @@ impl Dbot {
     }
 
     /// Keeps the agent list a notice or reply does not carry.
-    pub fn apply_reviewer(&mut self, mut reviewer: engine::Reviewer) {
-        if reviewer.agents.is_empty() {
-            reviewer.agents = self.reviewer.take().map(|r| r.agents).unwrap_or_default();
-        }
-        self.reviewer = Some(reviewer);
+    pub fn apply_reviewer(&mut self, pick: engine::Pick) {
+        merge(&mut self.reviewer, pick);
     }
 
-    /// Saves the reviewer in the engine's config; running tasks keep theirs.
-    fn set_reviewer(&mut self, agent: String, model: String, cx: &mut Context<Self>) {
-        self.operation(Operation::Reviewer { agent, model }, cx, |v, r, _| {
-            if let Some(reviewer) = r.reviewer {
-                v.apply_reviewer(reviewer);
+    pub fn apply_worker(&mut self, pick: engine::Pick) {
+        merge(&mut self.worker_pick, pick);
+    }
+
+    /// Saves the reviewer (or the worker) in the engine's config; running tasks keep theirs.
+    fn set_pick(&mut self, review: bool, agent: String, model: String, cx: &mut Context<Self>) {
+        let op = if review {
+            Operation::Reviewer { agent, model }
+        } else {
+            Operation::Worker { agent, model }
+        };
+        self.operation(op, cx, move |v, r, _| {
+            if let Some(pick) = if review { r.reviewer } else { r.worker } {
+                if review {
+                    v.apply_reviewer(pick);
+                } else {
+                    v.apply_worker(pick);
+                }
             }
         });
+    }
+
+    /// One agent/model setting: the current pair, an agent picker and a model picker.
+    fn pick_row(
+        &self,
+        label: &'static str,
+        ids: [&'static str; 2],
+        r: &engine::Pick,
+        review: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let models: Vec<String> = match r.agent.as_str() {
+            "omp" => self.models.iter().map(|m| m.selector.clone()).collect(),
+            "claude" => ["opus", "sonnet", "haiku"].map(String::from).to_vec(),
+            _ => Vec::new(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().child(label))
+            .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
+                "{} · {}",
+                r.agent,
+                if r.model.is_empty() {
+                    "기본 모델"
+                } else {
+                    &r.model
+                }
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(r.agents.iter().enumerate().map(|(i, agent)| {
+                        let name = agent.clone();
+                        button((ids[0], i), agent.clone())
+                            .when(*agent == r.agent, |b| b.text_color(rgb(ACCENT)))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.set_pick(review, name.clone(), String::new(), cx)
+                            }))
+                    })),
+            )
+            .when(!models.is_empty(), |p| {
+                p.child(
+                    div()
+                        .id(ids[1])
+                        .max_h(px(88.))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(models.into_iter().enumerate().map(|(i, model)| {
+                            let agent = r.agent.clone();
+                            let chosen = model == r.model;
+                            button((ids[1], i), model.clone())
+                                .when(chosen, |b| b.text_color(rgb(ACCENT)))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.set_pick(review, agent.clone(), model.clone(), cx)
+                                }))
+                        })),
+                )
+            })
     }
 
     pub fn engine_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -188,52 +262,11 @@ impl Dbot {
                     })),
                 )
             })
+            .when_some(self.worker_pick.as_ref(), |p, r| {
+                p.child(self.pick_row("워커", ["worker-agent", "worker-model"], r, false, cx))
+            })
             .when_some(self.reviewer.as_ref(), |p, r| {
-                let models: Vec<String> = match r.agent.as_str() {
-                    "omp" => self.models.iter().map(|m| m.selector.clone()).collect(),
-                    "claude" => ["opus", "sonnet", "haiku"].map(String::from).to_vec(),
-                    _ => Vec::new(),
-                };
-                p.child(div().child("리뷰어"))
-                    .child(div().text_sm().text_color(rgb(MUTED)).child(format!(
-                        "{} · {}",
-                        r.agent,
-                        if r.model.is_empty() {
-                            "기본 모델"
-                        } else {
-                            &r.model
-                        }
-                    )))
-                    .child(div().flex().flex_wrap().gap_2().children(
-                        r.agents.iter().enumerate().map(|(i, agent)| {
-                            let name = agent.clone();
-                            button(("reviewer-agent", i), agent.clone())
-                                .when(*agent == r.agent, |b| b.text_color(rgb(ACCENT)))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    v.set_reviewer(name.clone(), String::new(), cx)
-                                }))
-                        }),
-                    ))
-                    .when(!models.is_empty(), |p| {
-                        p.child(
-                            div()
-                                .id("reviewer-models")
-                                .max_h(px(88.))
-                                .overflow_y_scroll()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .children(models.into_iter().enumerate().map(|(i, model)| {
-                                    let agent = r.agent.clone();
-                                    let chosen = model == r.model;
-                                    button(("reviewer-model", i), model.clone())
-                                        .when(chosen, |b| b.text_color(rgb(ACCENT)))
-                                        .on_click(cx.listener(move |v, _, _, cx| {
-                                            v.set_reviewer(agent.clone(), model.clone(), cx)
-                                        }))
-                                })),
-                        )
-                    })
+                p.child(self.pick_row("리뷰어", ["reviewer-agent", "reviewer-model"], r, true, cx))
             })
             .child(
                 div().flex().justify_between().child("AI 사용량").child(
@@ -299,4 +332,12 @@ impl Dbot {
                     })
             }))
     }
+}
+
+/// Stores `pick`, keeping the agent list a notice or reply does not carry.
+fn merge(slot: &mut Option<engine::Pick>, mut pick: engine::Pick) {
+    if pick.agents.is_empty() {
+        pick.agents = slot.take().map(|p| p.agents).unwrap_or_default();
+    }
+    *slot = Some(pick);
 }

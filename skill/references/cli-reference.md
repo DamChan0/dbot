@@ -32,6 +32,7 @@ Commands:
   chat      Talk to a workspace's lead; prints its reply
   usage     Show AI usage limits
   reviewer  Show or change the agent and model that review missions' work. With AGENT: saves it to the config file and applies it to the next review task of every mission (running tasks and per-mission overrides are not affected)
+  worker    Show or change the agent and model that plan, recon and implement missions (and run their QA verify/UI checks). With AGENT: saves it to the config file and applies it to the next such task of every mission (running tasks and per-mission overrides are not affected)
   models    List the models the engine offers (omp's), one selector per line
   skill     Manage the bundled agent skill
   session   Register agent sessions that are in dbot mode (used by `/dbot-mode`)
@@ -365,6 +366,21 @@ Usage: dbot reviewer [OPTIONS] [AGENT]
 
 Arguments:
   [AGENT]  Agent to review with (omp, claude, codex, or one from [agents] in the config)
+
+Options:
+      --model <MODEL>  Model for that agent (default: its own)
+  -h, --help           Print help
+```
+
+## `dbot worker --help`
+
+```text
+Show or change the agent and model that plan, recon and implement missions (and run their QA verify/UI checks). With AGENT: saves it to the config file and applies it to the next such task of every mission (running tasks and per-mission overrides are not affected)
+
+Usage: dbot worker [OPTIONS] [AGENT]
+
+Arguments:
+  [AGENT]  Agent to work with (omp, claude, codex, or one from [agents] in the config)
 
 Options:
       --model <MODEL>  Model for that agent (default: its own)

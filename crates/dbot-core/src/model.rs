@@ -151,7 +151,8 @@ pub struct WorkerResult {
     pub status: ResultStatus,
     #[serde(default)]
     pub summary: Box<str>,
-    #[serde(default)]
+    /// A worker once wrote `true`; a boolean becomes none and a string one entry.
+    #[serde(default, deserialize_with = "lenient_files")]
     pub files_changed: Vec<Box<str>>,
     /// Attachments reported by the worker, absolute or relative to the task dir.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -172,6 +173,21 @@ pub struct WorkerResult {
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn lenient_files<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Box<str>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Shape {
+        List(Vec<Box<str>>),
+        Flag(#[allow(dead_code)] bool),
+        One(Box<str>),
+    }
+    Ok(match Shape::deserialize(d)? {
+        Shape::List(l) => l,
+        Shape::Flag(_) => Vec::new(),
+        Shape::One(s) => vec![s],
+    })
 }
 
 /// Another agent/model pair with headroom, offered when a worker hit a usage limit.
@@ -259,6 +275,36 @@ impl WorkerResult {
             ui_change: false,
             failed_slices: SmallVec::new(),
             todos_done: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_changed_true_is_tolerated_and_everything_else_stays_strict() {
+        let r: WorkerResult = serde_json::from_str(
+            r#"{"status":"done","summary":"s","files_changed": true,"files":["a.md"]}"#,
+        )
+        .unwrap();
+        assert!(r.files_changed.is_empty());
+        assert_eq!(r.files, vec!["a.md".into()]);
+        let r: WorkerResult =
+            serde_json::from_str(r#"{"status":"done","files_changed":"a.rs"}"#).unwrap();
+        assert_eq!(r.files_changed, vec!["a.rs".into()]);
+        let r: WorkerResult =
+            serde_json::from_str(r#"{"status":"done","files_changed":["a.rs"]}"#).unwrap();
+        assert_eq!(r.files_changed, vec!["a.rs".into()]);
+        for bad in [
+            r#"{"status":"done","files_changed":1}"#,
+            r#"{"status":"done","files_changed":null}"#,
+            r#"{"status":"done","files_changed":[1]}"#,
+            r#"{"status":"done","summary":3}"#,
+            r#"{"summary":"s"}"#,
+        ] {
+            assert!(serde_json::from_str::<WorkerResult>(bad).is_err(), "{bad}");
         }
     }
 }

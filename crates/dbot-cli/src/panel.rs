@@ -66,7 +66,7 @@ fn next(paths: &Paths, after: Option<u64>) -> io::Result<Option<(u64, String)>> 
             v.get("event").is_some()
                 || matches!(
                     v["t"].as_str(),
-                    Some("MissionDeleted" | "Sessions" | "Reviewer")
+                    Some("MissionDeleted" | "Sessions" | "Reviewer" | "Worker")
                 )
         }) {
             // Subscribe again to take an up-to-date snapshot. Do not wait on that

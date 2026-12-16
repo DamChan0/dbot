@@ -559,13 +559,21 @@ fn reviewer_command_shows_sets_and_status_lists_it() {
         "m2",
     ]);
     assert!(ok, "{text}{err}");
+    assert_eq!(out(&["worker"]).1, "worker: idle (default model)\n");
+    let (ok, text, err) = out(&["worker", "idle", "--model", "w1"]);
+    assert!(ok, "{err}");
+    assert_eq!(text, "worker: idle w1\n");
+    assert!(!out(&["worker", "nope"]).0);
+    assert!(!out(&["worker", "--model", "m"]).0);
     let status = out(&["status"]).1;
     assert!(status.contains("reviewer: idle m1"), "{status}");
     assert!(status.contains("   reviewer: idle m2"), "{status}");
+    assert!(status.contains("worker: idle w1"), "{status}");
 
     drop(d);
     let _d = start(root);
     assert_eq!(out(&["reviewer"]).1, "reviewer: idle m1\n");
+    assert_eq!(out(&["worker"]).1, "worker: idle w1\n");
     let saved = fs::read_to_string(root.join("config/dbot/config.toml")).unwrap();
     assert!(saved.starts_with("# mine\n"), "{saved}");
     assert!(saved.contains("[agents.idle]"), "{saved}");
